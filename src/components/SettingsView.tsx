@@ -22,6 +22,7 @@ import {
   FileCheck,
 } from 'lucide-react';
 import { SENDING_ENTITIES, JUDICIAL_CATEGORIES } from '../data/mockData';
+import { INBOUND_TYPES } from '../utils/inboundLogic';
 import { JudicialEmblem } from './JudicialEmblem';
 import { api } from '../api/client';
 import { DEFAULT_REFERRAL_DESTINATIONS } from '../constants/referralDestinations';
@@ -115,6 +116,10 @@ export const SettingsView: React.FC = () => {
 
   const [categories, setCategories] = useState<string[]>(JUDICIAL_CATEGORIES);
   const [newCategory, setNewCategory] = useState('');
+  const [inboundTypes, setInboundTypes] = useState<string[]>([...INBOUND_TYPES]);
+  const [newInboundType, setNewInboundType] = useState('');
+  const [editingInboundType, setEditingInboundType] = useState<string | null>(null);
+  const [editingInboundTypeValue, setEditingInboundTypeValue] = useState('');
 
   const [prefix, setPrefix] = useState('و');
   const [year, setYear] = useState('2026');
@@ -148,6 +153,7 @@ export const SettingsView: React.FC = () => {
       setSettingsSnapshot(settings);
       if (Array.isArray(settings.sendingEntities)) setEntities(settings.sendingEntities);
       if (Array.isArray(settings.judicialCategories)) setCategories(settings.judicialCategories);
+      if (Array.isArray(settings.inboundTypes) && settings.inboundTypes.length > 0) setInboundTypes(settings.inboundTypes);
       if (Array.isArray(settings.referralDestinations)) setReferralDestinations(settings.referralDestinations);
       if (settings.prefix) setPrefix(String(settings.prefix));
       if (settings.year) setYear(String(settings.year));
@@ -250,6 +256,7 @@ export const SettingsView: React.FC = () => {
         digits: parseInt(digits, 10) || 5,
         sendingEntities: entities,
         judicialCategories: categories,
+        inboundTypes,
         referralDestinations,
         // Keep legacy fields aligned with وارد الأوليات so existing reports remain isolated.
         reportTemplate: sectionSettings.PRIMARY_INBOUND.reportTemplate,
@@ -349,6 +356,40 @@ export const SettingsView: React.FC = () => {
   const handleRemoveCategory = async (item: string) => {
     const nextCategories = categories.filter((c) => c !== item);
     if (await persistSettings({ judicialCategories: nextCategories })) setCategories(nextCategories);
+  };
+
+  const handleAddInboundType = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const value = newInboundType.trim();
+    if (value && !inboundTypes.includes(value)) {
+      const nextTypes = [...inboundTypes, value];
+      if (await persistSettings({ inboundTypes: nextTypes })) {
+        setInboundTypes(nextTypes);
+        setNewInboundType('');
+      }
+    }
+  };
+
+  const handleRemoveInboundType = async (item: string) => {
+    if (inboundTypes.length <= 1) return;
+    const nextTypes = inboundTypes.filter((type) => type !== item);
+    if (await persistSettings({ inboundTypes: nextTypes })) setInboundTypes(nextTypes);
+  };
+
+  const beginEditInboundType = (item: string) => {
+    setEditingInboundType(item);
+    setEditingInboundTypeValue(item);
+  };
+
+  const handleUpdateInboundType = async () => {
+    const value = editingInboundTypeValue.trim();
+    if (!editingInboundType || !value || (value !== editingInboundType && inboundTypes.includes(value))) return;
+    const nextTypes = inboundTypes.map((item) => (item === editingInboundType ? value : item));
+    if (await persistSettings({ inboundTypes: nextTypes })) {
+      setInboundTypes(nextTypes);
+      setEditingInboundType(null);
+      setEditingInboundTypeValue('');
+    }
   };
 
   const handleSaveSettings = async () => {
@@ -598,6 +639,65 @@ export const SettingsView: React.FC = () => {
                         aria-label={`حذف ${item}`}
                         title="حذف الجهة من قاعدة البيانات"
                       >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </>
+                )}
+              </div>
+            ))}
+          </div>
+        </div>
+
+        {/* Inbound Types Management */}
+        <div className="bg-white rounded-2xl p-5 border border-stone-200/80 shadow-xs space-y-4">
+          <div className="flex items-center justify-between pb-2 border-b border-stone-100">
+            <div className="flex items-center gap-2">
+              <Tag className="w-4 h-4 text-[#58141E]" />
+              <h3 className="font-bold text-stone-900 text-xs sm:text-sm">
+                أنواع الوارد المعتمدة ({inboundTypes.length})
+              </h3>
+            </div>
+            <span className="text-[10px] text-stone-500">تُحفظ مباشرة في قاعدة البيانات</span>
+          </div>
+
+          <form onSubmit={handleAddInboundType} className="flex gap-2">
+            <input
+              type="text"
+              value={newInboundType}
+              onChange={(e) => setNewInboundType(e.target.value)}
+              placeholder="إضافة نوع وارد جديد..."
+              className="flex-1 px-3 py-2 rounded-xl bg-stone-50 border border-stone-200 text-xs"
+            />
+            <button type="submit" className="px-3 py-2 rounded-xl bg-[#58141E] text-white text-xs font-bold flex items-center gap-1">
+              <Plus className="w-3.5 h-3.5" />
+              <span>إضافة</span>
+            </button>
+          </form>
+
+          <div className="space-y-1.5 max-h-64 overflow-y-auto pr-1">
+            {inboundTypes.map((item) => (
+              <div key={item} className="p-2.5 rounded-xl bg-stone-50 border border-stone-200 flex items-center justify-between text-xs">
+                {editingInboundType === item ? (
+                  <div className="flex items-center gap-2 w-full">
+                    <input
+                      autoFocus
+                      value={editingInboundTypeValue}
+                      onChange={(e) => setEditingInboundTypeValue(e.target.value)}
+                      onKeyDown={(e) => { if (e.key === 'Enter') void handleUpdateInboundType(); }}
+                      className="flex-1 px-2 py-1 rounded-lg bg-white border border-[#C5A059] text-xs"
+                    />
+                    <button type="button" onClick={() => void handleUpdateInboundType()} className="text-emerald-700 font-bold text-[11px]">حفظ</button>
+                    <button type="button" onClick={() => setEditingInboundType(null)} className="text-stone-500 text-[11px]">إلغاء</button>
+                  </div>
+                ) : (
+                  <>
+                    <span className="font-medium text-stone-800">{item}</span>
+                    <div className="flex items-center gap-2">
+                      <button type="button" onClick={() => beginEditInboundType(item)} className="text-stone-400 hover:text-[#58141E]" aria-label={`تعديل نوع الوارد ${item}`} title="تعديل نوع الوارد">
+                        <Pencil className="w-3.5 h-3.5" />
+                      </button>
+                      <button type="button" onClick={() => void handleRemoveInboundType(item)} className="text-stone-400 hover:text-red-600" aria-label={`حذف نوع الوارد ${item}`} title="حذف نوع الوارد">
                         <Trash2 className="w-3.5 h-3.5" />
                       </button>
                     </div>

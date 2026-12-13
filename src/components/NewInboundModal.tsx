@@ -22,14 +22,13 @@ import { SECTION_DEFINITIONS } from '../utils/permissionGuard';
 import {
   INBOUND_TYPES,
   IMPORTANCE_LEVELS,
-  OfficialInboundType,
 } from '../utils/inboundLogic';
 import { api } from '../api/client';
 
 export interface NewInboundFormValues {
   senderEntity: string;
   subject: string;
-  category: OfficialInboundType;
+  category: string;
   urgency: InboundUrgency;
   notes: string;
   idempotencyKey: string;
@@ -83,7 +82,8 @@ export const NewInboundModal: React.FC<NewInboundModalProps> = ({
   // Section 1: Basic Inbound Fields
   const [senderEntity, setSenderEntity] = useState<string>('');
   const [subject, setSubject] = useState<string>('');
-  const [category, setCategory] = useState<OfficialInboundType>(INBOUND_TYPES[0]);
+  const [availableInboundTypes, setAvailableInboundTypes] = useState<string[]>([...INBOUND_TYPES]);
+  const [category, setCategory] = useState<string>(INBOUND_TYPES[0]);
 
   // Section 2: Importance & Original PDF Attachment & Optional Notes
   const [urgency, setUrgency] = useState<InboundUrgency>('routine');
@@ -104,6 +104,7 @@ export const NewInboundModal: React.FC<NewInboundModalProps> = ({
 
     setSenderEntity('');
     setSubject('');
+    setAvailableInboundTypes([...INBOUND_TYPES]);
     setCategory(INBOUND_TYPES[0]);
     setUrgency('routine');
     setSelectedPdf(null);
@@ -142,6 +143,20 @@ export const NewInboundModal: React.FC<NewInboundModalProps> = ({
       })
       .finally(() => {
         if (!cancelled) setIsLoadingMeta(false);
+      });
+
+    api.getSettings()
+      .then(({ settings }) => {
+        if (cancelled) return;
+        const configuredTypes = Array.isArray(settings?.inboundTypes)
+          ? settings.inboundTypes.filter((item: unknown): item is string => typeof item === 'string' && item.trim().length > 0)
+          : [];
+        const nextTypes = configuredTypes.length > 0 ? configuredTypes : [...INBOUND_TYPES];
+        setAvailableInboundTypes(nextTypes);
+        setCategory((current) => nextTypes.includes(current) ? current : nextTypes[0]);
+      })
+      .catch(() => {
+        // Keep the safe built-in list if settings are temporarily unavailable.
       });
 
     return () => {
@@ -280,8 +295,8 @@ export const NewInboundModal: React.FC<NewInboundModalProps> = ({
       return;
     }
 
-    if (!category || !(INBOUND_TYPES as readonly string[]).includes(category)) {
-      setFormError('يرجى اختيار "نوع الوارد" من القائمة المعتمدة.');
+    if (!category || !availableInboundTypes.includes(category)) {
+      setFormError('يرجى اختيار "نوع الوارد" من القائمة المعتمدة والمحفوظة في الإعدادات.');
       return;
     }
 
@@ -477,10 +492,10 @@ export const NewInboundModal: React.FC<NewInboundModalProps> = ({
                     id="inbound-category"
                     required
                     value={category}
-                    onChange={(e) => setCategory(e.target.value as OfficialInboundType)}
+                    onChange={(e) => setCategory(e.target.value)}
                     className="w-full pr-9 pl-3 py-2.5 rounded-xl bg-white border border-stone-300 text-stone-900 font-semibold focus:outline-none focus:ring-2 focus:ring-[#58141E]/20 focus:border-[#58141E] transition-colors"
                   >
-                    {INBOUND_TYPES.map((typeOption) => (
+                    {availableInboundTypes.map((typeOption) => (
                       <option key={typeOption} value={typeOption}>
                         {typeOption}
                       </option>

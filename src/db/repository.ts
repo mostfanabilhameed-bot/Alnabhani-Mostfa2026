@@ -1379,9 +1379,13 @@ export const inboundRepo = {
     }
 
     const category = (payload?.category || '').trim();
-    if (!category || !(INBOUND_TYPES as readonly string[]).includes(category)) {
+    const configuredSettings = await settingsRepo.getSettings();
+    const configuredInboundTypes = Array.isArray(configuredSettings?.inboundTypes) && configuredSettings.inboundTypes.length > 0
+      ? configuredSettings.inboundTypes.filter((item: unknown): item is string => typeof item === 'string' && item.trim().length > 0)
+      : [...INBOUND_TYPES];
+    if (!category || !configuredInboundTypes.includes(category)) {
       throw new InboundValidationError(
-        `حقل "نوع الوارد" إلزامي ويجب أن يكون أحد الخيارات الستة المعتمدة حصراً: ${INBOUND_TYPES.join('، ')}.`
+        `حقل "نوع الوارد" إلزامي ويجب أن يكون أحد الأنواع المعتمدة في إعدادات النظام: ${configuredInboundTypes.join('، ')}.`
       );
     }
 
@@ -2299,10 +2303,15 @@ export const settingsRepo = {
         digits: 5,
         sendingEntities: [],
         judicialCategories: [],
+        inboundTypes: [...INBOUND_TYPES],
       };
     }
     const val = res.rows[0].value;
-    return typeof val === 'string' ? JSON.parse(val) : val;
+    const parsed = typeof val === 'string' ? JSON.parse(val) : val;
+    if (!Array.isArray(parsed.inboundTypes) || parsed.inboundTypes.length === 0) {
+      parsed.inboundTypes = [...INBOUND_TYPES];
+    }
+    return parsed;
   },
 
   async updateSettings(settings: any): Promise<any> {
