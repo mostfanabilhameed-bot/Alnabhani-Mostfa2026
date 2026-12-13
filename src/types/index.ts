@@ -29,10 +29,11 @@ export type PermissionKey =
 
 export interface User {
   id: string;
+  username?: string;
   name: string;
   role: UserRole;
   title: string;
-  email: string;
+  email?: string;
   department: string;
   badgeNumber: string;
   lastLogin: string;

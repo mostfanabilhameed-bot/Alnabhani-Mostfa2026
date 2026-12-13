@@ -27,6 +27,7 @@ import {
   getPrimarySection,
   SECTION_DEFINITIONS,
 } from './src/utils/permissionGuard';
+import { validateUsername, validatePassword } from './src/utils/authValidation';
 import { runMigrations } from './src/db/migrator';
 import {
   userRepo,
@@ -76,30 +77,18 @@ app.use((req: Request, res: Response, next: NextFunction) => {
   next();
 });
 
-// Keep JSON requests bounded even before route handlers run.
-app.use(express.json({ limit: '256kb' }));
+// Keep JSON requests bounded while allowing multi-page stylus stroke payloads.
+app.use(express.json({ limit: '2mb' }));
 
-// Count only actual login submissions. Loading the public user selector must
-// not consume authentication attempts, otherwise refreshing the login page can
-// trigger a false "too many attempts" response.
+// Count only actual login submissions.
 const loginRateLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
-  limit: 10,
+  limit: 30,
   standardHeaders: 'draft-7',
   legacyHeaders: false,
   skipSuccessfulRequests: true,
   handler: (_req, res) => {
     res.status(429).json({ error: 'محاولات تسجيل الدخول كثيرة. يرجى الانتظار 15 دقيقة ثم المحاولة مجدداً.' });
-  },
-});
-
-const loginOptionsRateLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000,
-  limit: 60,
-  standardHeaders: 'draft-7',
-  legacyHeaders: false,
-  handler: (_req, res) => {
-    res.status(429).json({ error: 'تم تجاوز حد تحميل خيارات الدخول مؤقتاً. يرجى المحاولة لاحقاً.' });
   },
 });
 
@@ -488,44 +477,23 @@ app.get('/api/auth/me', requireAuth, (req: Request, res: Response) => {
   });
 });
 
-// 2. Auth: Real Login with bcrypt Password Verification & Session Generation
+// 2. Auth: Real Login with Username + Password Verification & Session Generation
 app.post('/api/auth/login', loginRateLimiter, async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const { email, username, password, role } = req.body || {};
+    const { username, password } = req.body || {};
 
-    let targetEmail = email;
-
-    // If role is provided by administrative testing selector, find official user email
-    if (!targetEmail && role) {
-      const allUsers = await userRepo.listUsers();
-      const roleUser = allUsers.find((u) => u.role === role);
-      if (roleUser) {
-        targetEmail = roleUser.email;
-      }
-    }
-
-    // If username is provided instead of email
-    if (!targetEmail && username) {
-      const allUsers = await userRepo.listUsers();
-      const nameUser = allUsers.find((u) => u.email.startsWith(username) || u.badgeNumber === username);
-      if (nameUser) {
-        targetEmail = nameUser.email;
-      } else {
-        targetEmail = `${username}@prosecution.gov`;
-      }
-    }
-
-    // Password verification is strictly required
-    if (!targetEmail || !password) {
-      res.status(400).json({ error: 'اسم المستخدم أو البريد الإلكتروني وكلمة المرور مطلوبة للمصادقة.' });
+    const usernameCheck = validateUsername(username);
+    const pwCheck = validatePassword(password);
+    if (!usernameCheck.valid || !pwCheck.valid) {
+      res.status(400).json({ error: 'اسم المستخدم وكلمة المرور مطلوبة للمصادقة.' });
       return;
     }
 
-    // Validate password using bcrypt against PostgreSQL
-    const user = await userRepo.validateCredentials(targetEmail, password);
+    // Authenticate strictly by username and hashed password (scrypt or legacy bcrypt)
+    const user = await userRepo.validateCredentials(usernameCheck.normalized, password);
     if (!user) {
-      await recordAudit(null, 'فشل تسجيل الدخول', targetEmail, 'denied', 'بيانات الاعتماد غير مطابقة أو كلمة المرور غير صحيحة', req);
-      res.status(401).json({ error: 'بيانات الدخول غير صحيحة. يرجى التحقق من البريد أو اسم المستخدم وكلمة المرور.' });
+      await recordAudit(null, 'فشل تسجيل الدخول', usernameCheck.normalized, 'denied', 'اسم المستخدم غير موجود أو كلمة المرور غير صحيحة أو الحساب موقوف', req);
+      res.status(401).json({ error: 'بيانات الدخول غير صحيحة. يرجى التحقق من اسم المستخدم وكلمة المرور.' });
       return;
     }
 
@@ -551,7 +519,7 @@ app.post('/api/auth/login', loginRateLimiter, async (req: Request, res: Response
       'تسجيل دخول قضائي ناجح',
       'بوابة النيابة العامة',
       'allowed',
-      `تم توثيق الدخول بكلمة المرور وتأسيس جلسة رقمية [${token.substring(0, 10)}...] بالدور [${user.role}]`,
+      `تم توثيق الدخول باسم المستخدم [${user.username}] وتأسيس جلسة رقمية [${token.substring(0, 10)}...] بالدور [${user.role}]`,
       req
     );
 
@@ -561,27 +529,9 @@ app.post('/api/auth/login', loginRateLimiter, async (req: Request, res: Response
   }
 });
 
-// Public login selector: expose only active users' display identity, never credentials or permissions.
-app.get('/api/auth/login-options', loginOptionsRateLimiter, async (_req: Request, res: Response, next: NextFunction) => {
-  try {
-    const users = await userRepo.listUsers();
-    res.setHeader('Cache-Control', 'no-store');
-    res.json({
-      users: users
-        .filter((user) => user.status === 'active')
-        .map(({ id, name, title, role, email, primarySection, sectionScopes }) => ({
-          id,
-          name,
-          title,
-          role,
-          email,
-          primarySection,
-          sectionScopes,
-        })),
-    });
-  } catch (err) {
-    next(err);
-  }
+// Public user enumeration is strictly disabled on the public login portal.
+app.get('/api/auth/login-options', (_req: Request, res: Response) => {
+  res.status(403).json({ error: 'غير مصرح باستعراض قائمة المستخدمين من صفحة الدخول العامة.' });
 });
 
 // Auth: Logout and Terminate Session
@@ -980,6 +930,59 @@ app.post('/api/sections/:section/records/:id/directive', requireAuth, requireCsr
   } catch (err: any) {
     await recordAudit(user, 'محاولة اعتماد توجيه معاملة قسم مرفوضة', req.params.id, 'denied', publicErrorMessage(err, 'فشل اعتماد التوجيه.'), req, section);
     res.status(err instanceof InboundValidationError ? err.statusCode : 400).json({ error: publicErrorMessage(err, 'فشل اعتماد التوجيه.') });
+  }
+});
+
+app.post('/api/sections/:section/records/:id/approve-signed-pdf', requireAuth, requireCsrf, async (req: Request, res: Response) => {
+  const user: User = (req as any).user;
+  let section: Exclude<SectionCode, 'PRIMARY_INBOUND'> = 'FINANCE';
+  try {
+    section = parseIndependentSection(req.params.section);
+    if (user.role !== 'attorney_general' && user.role !== 'admin') {
+      await recordAudit(user, 'محاولة توقيع بالقلم على مرفق قسم بدون صلاحية', req.params.id, 'denied', 'التوقيع بالقلم مخصص للنائب العام فقط', req, section);
+      return res.status(403).json({ error: 'توقيع مرفق القسم بالقلم مخصص للنائب العام فقط.' });
+    }
+    if (!canAccessSection(user, section)) {
+      return res.status(403).json({ error: 'لا تملك صلاحية الوصول إلى هذا القسم.' });
+    }
+
+    const { strokes, directiveText, directedAt, actionRequired, decisionType } = req.body || {};
+    const result = await sectionInboundRepo.approveSignedPdf(
+      section,
+      req.params.id,
+      { strokes, directiveText, directedAt, actionRequired, decisionType },
+      user
+    );
+
+    await recordAudit(
+      user,
+      'توقيع مرفق قسم بالقلم داخل التطبيق',
+      result.record.inboundNumber,
+      'allowed',
+      `تم تثبيت التوقيع بالقلم وحفظ النسخة الموقعة (${result.signedDocument.name}) ببصمة SHA-256 داخل قسم ${SECTION_DEFINITIONS[section].label}`,
+      req,
+      section
+    );
+
+    res.status(201).json({
+      section,
+      record: result.record,
+      action: result.action,
+      signedDocument: result.signedDocument,
+    });
+  } catch (err: any) {
+    await recordAudit(
+      user,
+      'فشل توقيع مرفق قسم بالقلم',
+      req.params.id,
+      'denied',
+      publicErrorMessage(err, 'فشل حفظ التوقيع بالقلم على مرفق القسم.'),
+      req,
+      section
+    );
+    res.status(err instanceof InboundValidationError ? err.statusCode : 400).json({
+      error: publicErrorMessage(err, 'فشل حفظ التوقيع بالقلم على مرفق القسم.'),
+    });
   }
 });
 
@@ -1799,11 +1802,21 @@ app.get('/api/users', requireAuth, requirePermission('canManageUsers'), async (r
   }
 });
 
-// 13. Users: Add User (Admin only) - Mandatory (القسم) field validated & persisted
+// 13. Users: Add User (Admin only) - Mandatory (القسم + اسم المستخدم) validated & persisted, optional email
 app.post('/api/users', requireAuth, requirePermission('canManageUsers'), async (req: Request, res: Response) => {
   try {
     const user: User = (req as any).user;
     const { password, ...userPayload } = req.body || {};
+    const usernameCheck = validateUsername(userPayload?.username);
+    if (!usernameCheck.valid) {
+      return res.status(400).json({ error: usernameCheck.error || 'اسم المستخدم إلزامي.' });
+    }
+    const pwCheck = validatePassword(password);
+    if (!pwCheck.valid) {
+      return res.status(400).json({ error: pwCheck.error || 'كلمة المرور إلزامية.' });
+    }
+    userPayload.username = usernameCheck.normalized;
+
     const requestedRole = (userPayload?.role || 'clerk') as UserRole;
     const validSections: SectionCode[] = ['PRIMARY_INBOUND', 'FINANCE', 'PROSECUTION_ADMINISTRATION'];
     const requestedSection = (userPayload?.primarySection || userPayload?.sectionScopes?.[0]) as SectionCode | undefined;
@@ -1827,7 +1840,7 @@ app.post('/api/users', requireAuth, requirePermission('canManageUsers'), async (
       'إضافة مستخدم جديد وتثبيت قسمه',
       newUser.name,
       'allowed',
-      `تم إنشاء الحساب بالدور [${newUser.role}] وربطه بقسم [${SECTION_DEFINITIONS[getPrimarySection(newUser)].label}]`,
+      `تم إنشاء الحساب باسم المستخدم [${newUser.username}] والدور [${newUser.role}] وربطه بقسم [${SECTION_DEFINITIONS[getPrimarySection(newUser)].label}]`,
       req,
       'SYSTEM'
     );
@@ -1845,9 +1858,21 @@ app.put('/api/users/:id', requireAuth, requirePermission('canManageUsers'), asyn
     const target = await userRepo.findById(targetId);
     if (!target) throw new Error('المستخدم المطلوب غير موجود.');
     const { password, ...userPayload } = req.body || {};
-    if (password !== undefined && (!password || String(password).length < 12)) {
-      throw new Error('كلمة المرور الجديدة يجب ألا تقل عن 12 حرفاً.');
+
+    if (password !== undefined && password !== '') {
+      const pwCheck = validatePassword(password);
+      if (!pwCheck.valid) {
+        throw new Error(pwCheck.error || 'كلمة المرور غير صالحة.');
+      }
     }
+    if (userPayload.username !== undefined) {
+      const usernameCheck = validateUsername(userPayload.username);
+      if (!usernameCheck.valid) {
+        throw new Error(usernameCheck.error || 'اسم المستخدم غير صالح.');
+      }
+      userPayload.username = usernameCheck.normalized;
+    }
+
     if (targetId === adminUser.id && (userPayload.status === 'suspended' || (userPayload.role && userPayload.role !== adminUser.role))) {
       throw new Error('لا يمكن لمدير النظام تعطيل حسابه أو تغيير دوره من داخل الجلسة الحالية.');
     }
@@ -1870,11 +1895,12 @@ app.put('/api/users/:id', requireAuth, requirePermission('canManageUsers'), asyn
       const activeAdmins = (await userRepo.listUsers()).filter((u) => u.role === 'admin' && u.status === 'active');
       if (activeAdmins.length <= 1) throw new Error('لا يمكن تعطيل أو تغيير دور آخر مدير نشط في النظام.');
     }
-    const updatedUser = await userRepo.updateUser(targetId, userPayload as Partial<User>, password);
+    const effectivePassword = typeof password === 'string' && password.length > 0 ? password : undefined;
+    const updatedUser = await userRepo.updateUser(targetId, userPayload as Partial<User>, effectivePassword);
     const oldSecLabel = SECTION_DEFINITIONS[getPrimarySection(target)].label;
     const newSecLabel = SECTION_DEFINITIONS[getPrimarySection(updatedUser)].label;
     const transferMsg = oldSecLabel !== newSecLabel ? ` وتم نقل الصلاحيات تلقائياً من [${oldSecLabel}] إلى [${newSecLabel}]` : '';
-    await recordAudit(adminUser, 'تعديل بيانات مستخدم', updatedUser.name, 'allowed', `تم حفظ بيانات الحساب في قاعدة البيانات${transferMsg}.`, req, 'SYSTEM');
+    await recordAudit(adminUser, 'تعديل بيانات مستخدم', updatedUser.name, 'allowed', `تم حفظ بيانات الحساب [${updatedUser.username}] في قاعدة البيانات${transferMsg}.`, req, 'SYSTEM');
     res.json({ user: updatedUser });
   } catch (err: any) {
     res.status(400).json({ error: publicErrorMessage(err, 'تعذر تعديل المستخدم.') });

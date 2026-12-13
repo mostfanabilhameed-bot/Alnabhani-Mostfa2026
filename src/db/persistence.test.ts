@@ -84,6 +84,7 @@ test('5. User Creation & Individual Custom Permission Persistence', async () => 
   const newUserId = `u-test-${Date.now()}`;
   const createdUser = await userRepo.createUser({
     id: newUserId,
+    username: `sultan_${Date.now()}`,
     name: 'المحقق / سلطان بن تركي العتيبي',
     role: 'clerk',
     title: 'مساعد تحقيق وقيد',

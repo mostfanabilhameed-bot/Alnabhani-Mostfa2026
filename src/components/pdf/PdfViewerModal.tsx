@@ -31,7 +31,7 @@ import {
   Eye,
   RefreshCw,
 } from 'lucide-react';
-import { InboundTransaction, InboundDirective, User } from '../../types';
+import { InboundTransaction, SectionCode, SectionInboundRecord, User } from '../../types';
 import {
   AnnotationDraft,
   AnnotationStroke,
@@ -41,13 +41,21 @@ import { StylusAnnotationCanvas } from './StylusAnnotationCanvas';
 import { DraftStorageManager } from '../../utils/draftStorage';
 import { api, getApiAuthToken } from '../../api/client';
 import { getDisplaySequenceNumber, getDisplayInboundYear, getUrgencyInfo } from '../../utils/inboundLogic';
+import { SECTION_DEFINITIONS } from '../../utils/permissionGuard';
 import { JudicialEmblem } from '../JudicialEmblem';
 import { DEFAULT_REFERRAL_DESTINATIONS } from '../../constants/referralDestinations';
+
+export interface PdfViewerSectionContext {
+  section: Exclude<SectionCode, 'PRIMARY_INBOUND'>;
+  record: SectionInboundRecord;
+  onSigned?: (result: { record: SectionInboundRecord; action: any; signedDocument: any }) => void;
+}
 
 interface PdfViewerModalProps {
   isOpen: boolean;
   onClose: () => void;
-  transaction: InboundTransaction | null;
+  transaction?: InboundTransaction | null;
+  sectionContext?: PdfViewerSectionContext | null;
   currentUser: User;
   onDirectiveApproved?: (updatedTx: InboundTransaction) => void;
 }
@@ -71,7 +79,8 @@ const PEN_SIZES = [
 export const PdfViewerModal: React.FC<PdfViewerModalProps> = ({
   isOpen,
   onClose,
-  transaction,
+  transaction = null,
+  sectionContext = null,
   currentUser,
   onDirectiveApproved,
 }) => {
@@ -117,12 +126,28 @@ export const PdfViewerModal: React.FC<PdfViewerModalProps> = ({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const syncTimeoutRef = useRef<any>(null);
 
-  const isReadOnly = Boolean(transaction?.isLocked || transaction?.signedDocument || (currentUser.role !== 'attorney_general' && currentUser.role !== 'admin'));
-  const isAttorneyGeneralSigner = currentUser.role === 'attorney_general' && !transaction?.signedDocument;
+  const activeRecordId = sectionContext
+    ? `section_${sectionContext.section}_${sectionContext.record.id}`
+    : transaction?.id || '';
+
+  const isSectionMode = Boolean(sectionContext);
+  const isReadOnly = isSectionMode
+    ? Boolean(
+        sectionContext?.record.status === 'archived' ||
+          (currentUser.role !== 'attorney_general' && currentUser.role !== 'admin')
+      )
+    : Boolean(
+        transaction?.isLocked ||
+          transaction?.signedDocument ||
+          (currentUser.role !== 'attorney_general' && currentUser.role !== 'admin')
+      );
+  const isAttorneyGeneralSigner = isSectionMode
+    ? currentUser.role === 'attorney_general' || currentUser.role === 'admin'
+    : currentUser.role === 'attorney_general' && !transaction?.signedDocument;
 
   // Load PDF Binary and Existing Draft upon opening
   useEffect(() => {
-    if (!isOpen || !transaction) return;
+    if (!isOpen || (!transaction && !sectionContext)) return;
 
     let isCancelled = false;
     setIsLoading(true);
@@ -130,27 +155,39 @@ export const PdfViewerModal: React.FC<PdfViewerModalProps> = ({
     setStrokes([]);
     setUndoStack([]);
     setRedoStack([]);
+    setDirectiveText('');
 
     const fetchDocumentAndDraft = async () => {
       try {
-        setReferralDestinations([...DEFAULT_REFERRAL_DESTINATIONS]);
-        setDirectedAt(DEFAULT_REFERRAL_DESTINATIONS[0]);
-        try {
-          const settingsRes = await api.getSettings();
-          if (Array.isArray(settingsRes.settings?.referralDestinations) && settingsRes.settings.referralDestinations.length > 0) {
-            setReferralDestinations(settingsRes.settings.referralDestinations);
-            setDirectedAt(settingsRes.settings.referralDestinations[0]);
+        if (sectionContext) {
+          const secLabel = SECTION_DEFINITIONS[sectionContext.section].label;
+          setReferralDestinations([secLabel, ...DEFAULT_REFERRAL_DESTINATIONS]);
+          setDirectedAt(secLabel);
+          setActionRequired('التنفيذ وفق التوقيع والتوجيه القضائي');
+        } else {
+          setReferralDestinations([...DEFAULT_REFERRAL_DESTINATIONS]);
+          setDirectedAt(DEFAULT_REFERRAL_DESTINATIONS[0]);
+          try {
+            const settingsRes = await api.getSettings();
+            if (Array.isArray(settingsRes.settings?.referralDestinations) && settingsRes.settings.referralDestinations.length > 0) {
+              setReferralDestinations(settingsRes.settings.referralDestinations);
+              setDirectedAt(settingsRes.settings.referralDestinations[0]);
+            }
+          } catch {
+            // Keep the official built-in destinations when settings cannot be loaded.
           }
-        } catch {
-          // Keep the official built-in destinations when settings cannot be loaded.
         }
 
-        // 1. Determine which attachment to load
-        const attachment = transaction.attachmentsList?.[0];
-        const attachmentId = attachment?.id || `att-${transaction.id}`;
+        // 1. Determine PDF endpoint for Primary Inbound OR Independent Section
+        let pdfUrl: string;
+        if (sectionContext) {
+          pdfUrl = `/api/sections/${sectionContext.section}/records/${sectionContext.record.id}/attachment`;
+        } else {
+          const attachment = transaction!.attachmentsList?.[0];
+          const attachmentId = attachment?.id || `att-${transaction!.id}`;
+          pdfUrl = `/api/inbound/${transaction!.id}/attachments/${attachmentId}`;
+        }
 
-        // Fetch PDF binary through protected API with session credentials and Bearer token
-        const pdfUrl = `/api/inbound/${transaction.id}/attachments/${attachmentId}`;
         const token = getApiAuthToken();
         const response = await fetch(pdfUrl, {
           credentials: 'include',
@@ -163,7 +200,6 @@ export const PdfViewerModal: React.FC<PdfViewerModalProps> = ({
         const arrayBuffer = await response.arrayBuffer();
         if (isCancelled) return;
 
-        // Load document into pdfjsLib
         const loadingTask = pdfjsLib.getDocument({ data: new Uint8Array(arrayBuffer) });
         const doc = await loadingTask.promise;
         if (isCancelled) return;
@@ -172,43 +208,51 @@ export const PdfViewerModal: React.FC<PdfViewerModalProps> = ({
         setNumPages(doc.numPages);
         setCurrentPage(1);
 
-        // 2. Fetch Existing Draft from Server or Local Storage
+        // 2. Fetch Existing Draft from Server (primary inbound) or Local Storage
         setConfirmingApprove(false);
         setActionError(null);
-        try {
-          const draftRes = await api.getAnnotationDraft(transaction.id);
-          if (draftRes && draftRes.draft) {
-            setStrokes(draftRes.draft.strokes || []);
-            setDraftVersion(draftRes.draft.version);
-            setServerVersion(draftRes.draft.version);
-            setSyncStatus('synced_server');
-            if (draftRes.draft.directiveText) setDirectiveText(draftRes.draft.directiveText);
-            if (draftRes.draft.directedAt) setDirectedAt(draftRes.draft.directedAt);
-            if (draftRes.draft.actionRequired) setActionRequired(draftRes.draft.actionRequired);
-            if (draftRes.draft.decisionType === 'rejected') setDecisionType('rejected');
-            setLastSavedTime(draftRes.draft.updatedAt);
-          } else {
-            // Check local storage fallback
+        if (sectionContext) {
+          const localDraft = DraftStorageManager.getLocalDraft(activeRecordId);
+          if (localDraft) {
+            setStrokes(localDraft.strokes || []);
+            setDraftVersion(localDraft.version);
+            if (localDraft.directiveText) setDirectiveText(localDraft.directiveText);
+          }
+          setSyncStatus('synced_server');
+        } else if (transaction) {
+          try {
+            const draftRes = await api.getAnnotationDraft(transaction.id);
+            if (draftRes && draftRes.draft) {
+              setStrokes(draftRes.draft.strokes || []);
+              setDraftVersion(draftRes.draft.version);
+              setServerVersion(draftRes.draft.version);
+              setSyncStatus('synced_server');
+              if (draftRes.draft.directiveText) setDirectiveText(draftRes.draft.directiveText);
+              if (draftRes.draft.directedAt) setDirectedAt(draftRes.draft.directedAt);
+              if (draftRes.draft.actionRequired) setActionRequired(draftRes.draft.actionRequired);
+              if (draftRes.draft.decisionType === 'rejected') setDecisionType('rejected');
+              setLastSavedTime(draftRes.draft.updatedAt);
+            } else {
+              const localDraft = DraftStorageManager.getLocalDraft(transaction.id);
+              if (localDraft) {
+                setStrokes(localDraft.strokes || []);
+                setDraftVersion(localDraft.version);
+                setSyncStatus('local_only');
+                if (localDraft.directiveText) setDirectiveText(localDraft.directiveText);
+              } else {
+                setSyncStatus('synced_server');
+                setDirectiveText('');
+              }
+            }
+          } catch {
             const localDraft = DraftStorageManager.getLocalDraft(transaction.id);
             if (localDraft) {
               setStrokes(localDraft.strokes || []);
               setDraftVersion(localDraft.version);
               setSyncStatus('local_only');
-              if (localDraft.directiveText) setDirectiveText(localDraft.directiveText);
             } else {
-              // Brand-new clean document: ready for directive & signing immediately
               setSyncStatus('synced_server');
-              setDirectiveText('');
             }
-          }
-        } catch {
-          const localDraft = DraftStorageManager.getLocalDraft(transaction.id);
-          if (localDraft) {
-            setStrokes(localDraft.strokes || []);
-            setDraftVersion(localDraft.version);
-            setSyncStatus('local_only');
-          } else {
-            setSyncStatus('synced_server');
           }
         }
 
@@ -226,7 +270,7 @@ export const PdfViewerModal: React.FC<PdfViewerModalProps> = ({
     return () => {
       isCancelled = true;
     };
-  }, [isOpen, transaction]);
+  }, [isOpen, transaction, sectionContext, activeRecordId]);
 
   // Render current PDF page onto background canvas
   useEffect(() => {
@@ -292,10 +336,24 @@ export const PdfViewerModal: React.FC<PdfViewerModalProps> = ({
 
     const nextVer = draftVersion + 1;
     setDraftVersion(nextVer);
-    setSyncStatus('local_only');
+    setSyncStatus(sectionContext ? 'synced_server' : 'local_only');
 
     // 1. Instant local persistence
-    if (transaction) {
+    if (sectionContext) {
+      DraftStorageManager.saveLocalDraft({
+        transactionId: activeRecordId,
+        version: nextVer,
+        updatedAt: new Date().toISOString(),
+        updatedBy: currentUser.name,
+        strokes: updatedStrokes,
+        directiveText,
+        directedAt,
+        actionRequired,
+        decisionType,
+        syncStatus: 'synced_server',
+        serverVersion,
+      });
+    } else if (transaction) {
       const draftObj: AnnotationDraft = {
         transactionId: transaction.id,
         version: nextVer,
@@ -372,14 +430,21 @@ export const PdfViewerModal: React.FC<PdfViewerModalProps> = ({
   };
 
   const handleDownloadOriginalPdf = async () => {
-    if (!transaction) return;
-    const att = transaction.attachmentsList?.[0];
-    const attId = att?.id || `att-${transaction.id}`;
-    const attName = att?.name || `${transaction.inboundNumber}.pdf`;
     setIsDownloadingOriginal(true);
     setActionError(null);
     try {
-      await api.downloadAttachmentFile(transaction.id, attId, attName);
+      if (sectionContext) {
+        await api.downloadSectionAttachment(
+          sectionContext.section,
+          sectionContext.record.id,
+          sectionContext.record.attachmentName || `${sectionContext.record.inboundNumber}.pdf`
+        );
+      } else if (transaction) {
+        const att = transaction.attachmentsList?.[0];
+        const attId = att?.id || `att-${transaction.id}`;
+        const attName = att?.name || `${transaction.inboundNumber}.pdf`;
+        await api.downloadAttachmentFile(transaction.id, attId, attName);
+      }
     } catch (err: any) {
       setActionError(err.message || 'تعذر تنزيل المستند الأصلي PDF.');
     } finally {
@@ -389,8 +454,17 @@ export const PdfViewerModal: React.FC<PdfViewerModalProps> = ({
 
   // Validate before showing inline confirmation
   const requestFinalApproval = () => {
-    if (!transaction) return;
+    if (!transaction && !sectionContext) return;
     setActionError(null);
+
+    if (sectionContext) {
+      if (strokes.length === 0) {
+        setActionError('يرجى التوقيع أو التأشير بالقلم على المستند أولاً قبل الاعتماد.');
+        return;
+      }
+      setConfirmingApprove(true);
+      return;
+    }
 
     if (syncStatus === 'conflict') {
       setActionError('يوجد تعارض في المسودات مع جلسة أخرى يجب حله أولاً قبل الاعتماد.');
@@ -407,11 +481,36 @@ export const PdfViewerModal: React.FC<PdfViewerModalProps> = ({
 
   // Execute Final Judicial Approval (syncs any local draft first, then flattens & locks)
   const executeFinalApproval = async () => {
-    if (!transaction) return;
+    if (!transaction && !sectionContext) return;
     setActionError(null);
     setIsApproving(true);
 
     try {
+      if (sectionContext) {
+        const res = await api.approveSectionSignedPdf(
+          sectionContext.section,
+          sectionContext.record.id,
+          {
+            strokes,
+            directiveText: directiveText.trim() || undefined,
+            directedAt,
+            actionRequired,
+            decisionType,
+          }
+        );
+        DraftStorageManager.clearLocalDraft(activeRecordId);
+        setConfirmingApprove(false);
+        sectionContext.onSigned?.({
+          record: res.record,
+          action: res.action,
+          signedDocument: res.signedDocument,
+        });
+        onClose();
+        return;
+      }
+
+      if (!transaction) return;
+
       // Ensure latest draft state is persisted on server before final flattening
       if (syncTimeoutRef.current) {
         clearTimeout(syncTimeoutRef.current);
@@ -462,11 +561,17 @@ export const PdfViewerModal: React.FC<PdfViewerModalProps> = ({
     }
   };
 
-  if (!isOpen || !transaction) return null;
+  if (!isOpen || (!transaction && !sectionContext)) return null;
 
-  const displaySeq = getDisplaySequenceNumber(transaction);
-  const displayYear = getDisplayInboundYear(transaction);
-  const urgencyMeta = getUrgencyInfo(transaction.urgency);
+  const displaySeq = sectionContext ? sectionContext.record.inboundNumber : getDisplaySequenceNumber(transaction!);
+  const displayYear = sectionContext ? sectionContext.record.inboundYear : getDisplayInboundYear(transaction!);
+  const urgencyMeta = getUrgencyInfo(sectionContext ? sectionContext.record.urgency : transaction!.urgency);
+  const headerSubject = sectionContext ? sectionContext.record.subject : transaction!.subject;
+  const headerSender = sectionContext ? sectionContext.record.senderEntity : transaction!.senderEntity;
+  const headerCategory = sectionContext ? sectionContext.record.category : transaction!.category;
+  const headerDate = sectionContext ? sectionContext.record.createdAt.slice(0, 10) : transaction!.inboundDate;
+  const headerNotes = sectionContext ? sectionContext.record.notes : transaction!.notes;
+  const sectionLabel = sectionContext ? SECTION_DEFINITIONS[sectionContext.section].label : null;
 
   return (
     <div className="fixed inset-0 z-50 overflow-hidden bg-stone-950/85 backdrop-blur-xs flex flex-col animate-in fade-in duration-200" dir="rtl">
@@ -474,10 +579,12 @@ export const PdfViewerModal: React.FC<PdfViewerModalProps> = ({
       {/* 1. Official Header Bar */}
       <div className="bg-[#4A0E17] text-white px-4 py-2.5 flex items-center justify-between border-b border-[#8B2635] shrink-0 select-none">
         <div className="flex items-center gap-3 min-w-0">
-          <JudicialEmblem variant="gold" size="sm" subtitle="ديوان التأشير الإلكتروني" />
+          <JudicialEmblem variant="gold" size="sm" subtitle={sectionLabel || 'ديوان التأشير الإلكتروني'} />
           <div className="border-r border-white/20 pr-3 min-w-0">
             <div className="flex items-center gap-2">
-              <span className="text-xs font-semibold text-amber-200">الوارد رقم:</span>
+              <span className="text-xs font-semibold text-amber-200">
+                {sectionLabel ? `قيد ${sectionLabel}:` : 'الوارد رقم:'}
+              </span>
               <span className="font-mono tabular-nums text-xs font-extrabold bg-[#C5A059] text-[#4A0E17] px-2 py-0.5 rounded">
                 {displaySeq}
               </span>
@@ -485,11 +592,11 @@ export const PdfViewerModal: React.FC<PdfViewerModalProps> = ({
                 ({displayYear})
               </span>
               <span className="text-xs text-stone-200 truncate max-w-xs sm:max-w-md font-medium">
-                — {transaction.subject}
+                — {headerSubject}
               </span>
             </div>
             <span className="text-[11px] text-amber-100/75 block truncate">
-              جهة الورود: {transaction.senderEntity} • النوع: {transaction.category} • الوصول: {transaction.inboundDate}
+              جهة الورود: {headerSender} • النوع: {headerCategory} • التاريخ: {headerDate}
             </span>
           </div>
         </div>
@@ -830,28 +937,28 @@ export const PdfViewerModal: React.FC<PdfViewerModalProps> = ({
             </h3>
           </div>
 
-          {/* Summary of Inbound Record inside AG Drawer */}
+          {/* Summary of Record inside AG Drawer */}
           <div className="p-3 rounded-xl bg-white border border-stone-200 space-y-1.5 text-[11px]">
             <div className="flex items-center justify-between">
-              <span className="text-stone-500">رقم الوارد / السنة:</span>
+              <span className="text-stone-500">رقم القيد / السنة:</span>
               <strong className="font-mono tabular-nums text-[#58141E]">
                 #{displaySeq} / {displayYear}
               </strong>
             </div>
             <div className="flex items-center justify-between">
-              <span className="text-stone-500">تاريخ الوصول:</span>
-              <strong className="font-mono tabular-nums text-stone-800">{transaction.inboundDate}</strong>
+              <span className="text-stone-500">التاريخ:</span>
+              <strong className="font-mono tabular-nums text-stone-800">{headerDate}</strong>
             </div>
             <div className="flex items-center justify-between">
-              <span className="text-stone-500">نوع الوارد / الأهمية:</span>
+              <span className="text-stone-500">النوع / الأهمية:</span>
               <strong className="text-stone-900">
-                {transaction.category} • {urgencyMeta.label}
+                {headerCategory} • {urgencyMeta.label}
               </strong>
             </div>
-            {transaction.notes && transaction.notes.trim() !== '' && (
+            {headerNotes && headerNotes.trim() !== '' && (
               <div className="pt-1.5 border-t border-stone-100 text-stone-700">
                 <span className="font-bold text-stone-800">ملاحظات الموظف: </span>
-                <span>{transaction.notes}</span>
+                <span>{headerNotes}</span>
               </div>
             )}
           </div>
@@ -863,8 +970,8 @@ export const PdfViewerModal: React.FC<PdfViewerModalProps> = ({
             </div>
           )}
 
-          {/* Locked Notice if already approved */}
-          {transaction.isLocked ? (
+          {/* Locked Notice if Primary Inbound already approved */}
+          {transaction?.isLocked ? (
             <div className="p-4 rounded-xl bg-emerald-50 border border-emerald-200 space-y-2">
               <div className="flex items-center gap-2 text-emerald-800 font-bold">
                 <Lock className="w-4 h-4 text-emerald-600" />
@@ -912,98 +1019,138 @@ export const PdfViewerModal: React.FC<PdfViewerModalProps> = ({
             </div>
           ) : !isReadOnly ? (
             <>
-              {currentUser.role === 'attorney_general' ? (
-                <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 space-y-2 text-[11px] text-amber-900 leading-relaxed">
-                  <div className="font-bold text-stone-900">إجراء النائب العام</div>
-                  <p>يتم هنا التوقيع على المرفق بالقلم فقط. بعد تأكيد التوقيع ستُرحّل المعاملة تلقائياً إلى مدير القسم لاستكمال الإحالة ونوع الإجراء ومنطوق التوجيه.</p>
-                </div>
-              ) : null}
-
-              {currentUser.role !== 'attorney_general' && (
+              {isSectionMode ? (
                 <>
-              {/* Decision Choice */}
-              <div>
-                <label className="block font-semibold text-stone-700 mb-1">
-                  نوع القرار القضائي:
-                </label>
-                <div className="grid grid-cols-2 gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setDecisionType('approved')}
-                    className={`py-2 px-3 rounded-xl border font-bold flex items-center justify-center gap-1.5 transition-all ${
-                      decisionType === 'approved'
-                        ? 'bg-[#58141E] text-amber-200 border-[#8B2635] shadow-xs'
-                        : 'bg-white text-stone-600 border-stone-200 hover:bg-stone-100'
-                    }`}
-                  >
-                    <CheckCircle2 className="w-3.5 h-3.5 text-[#C5A059]" />
-                    <span>اعتماد وتوجيه</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setDecisionType('rejected')}
-                    className={`py-2 px-3 rounded-xl border font-bold flex items-center justify-center gap-1.5 transition-all ${
-                      decisionType === 'rejected'
-                        ? 'bg-rose-700 text-white border-rose-800 shadow-xs'
-                        : 'bg-white text-stone-600 border-stone-200 hover:bg-stone-100'
-                    }`}
-                  >
-                    <AlertTriangle className="w-3.5 h-3.5" />
-                    <span>رفض المعاملة</span>
-                  </button>
-                </div>
-              </div>
+                  <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 space-y-1.5 text-[11px] text-amber-900 leading-relaxed">
+                    <div className="font-bold text-stone-900">
+                      توقيع معالي النائب العام بالقلم ({sectionLabel})
+                    </div>
+                    <p>
+                      وقّع مباشرة على مرفق الوارد باستخدام القلم أعلاه، ثم أضف التوجيه أو التأشيرة اختيارياً واحفظ النسخة الموقعة داخل مجلد القسم المعزول.
+                    </p>
+                  </div>
 
-              {/* Destination */}
-              <div>
-                <label className="block font-semibold text-stone-700 mb-1">
-                  الإحالة إلى:
-                </label>
-                <select
-                  value={directedAt}
-                  onChange={(e) => setDirectedAt(e.target.value)}
-                  className="w-full px-3 py-2 rounded-lg bg-white border border-stone-200 text-xs focus:ring-2 focus:ring-[#58141E]/20"
-                >
-                  {referralDestinations.map((destination) => (
-                    <option key={destination} value={destination}>
-                      {destination}
-                    </option>
-                  ))}
-                </select>
-              </div>
+                  <div>
+                    <label className="block font-semibold text-stone-700 mb-1">
+                      الإحالة / الجهة المختصة بالقسم:
+                    </label>
+                    <input
+                      type="text"
+                      value={directedAt}
+                      onChange={(e) => setDirectedAt(e.target.value)}
+                      className="w-full px-3 py-2 rounded-lg bg-white border border-stone-200 text-xs focus:ring-2 focus:ring-[#58141E]/20"
+                    />
+                  </div>
 
-              {/* Action Required */}
-              <div>
-                <label className="block font-semibold text-stone-700 mb-1">
-                  نوع الإجراء:
-                </label>
-                <input
-                  type="text"
-                  value={actionRequired}
-                  onChange={(e) => setActionRequired(e.target.value)}
-                  className="w-full px-3 py-2 rounded-lg bg-white border border-stone-200 text-xs focus:ring-2 focus:ring-[#58141E]/20"
-                />
-              </div>
+                  <div>
+                    <label className="block font-semibold text-stone-700 mb-1">
+                      منطوق التوجيه أو التأشيرة (اختياري):
+                    </label>
+                    <textarea
+                      rows={3}
+                      value={directiveText}
+                      onChange={(e) => setDirectiveText(e.target.value)}
+                      placeholder="دوّن التوجيه الصادر مع التوقيع بالقلم إن وجد..."
+                      className="w-full p-2.5 rounded-xl bg-white border border-stone-200 text-xs leading-relaxed focus:ring-2 focus:ring-[#58141E]/20"
+                    />
+                  </div>
+                </>
+              ) : (
+                <>
+                  {currentUser.role === 'attorney_general' ? (
+                    <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 space-y-2 text-[11px] text-amber-900 leading-relaxed">
+                      <div className="font-bold text-stone-900">إجراء النائب العام</div>
+                      <p>يتم هنا التوقيع على المرفق بالقلم فقط. بعد تأكيد التوقيع ستُرحّل المعاملة تلقائياً إلى مدير القسم لاستكمال الإحالة ونوع الإجراء ومنطوق التوجيه.</p>
+                    </div>
+                  ) : null}
 
-              {/* Directive Text */}
-              <div>
-                <label className="block font-semibold text-stone-700 mb-1">
-                  منطوق التوجيه والقرار الكتابي: <span className="text-red-600">*</span>
-                </label>
-                <textarea
-                  rows={3}
-                  value={directiveText}
-                  onChange={(e) => setDirectiveText(e.target.value)}
-                  placeholder="دوّن التوجيه القضائي الصادر مع التأشيرة اليدوية..."
-                  className="w-full p-2.5 rounded-xl bg-white border border-stone-200 text-xs leading-relaxed focus:ring-2 focus:ring-[#58141E]/20"
-                />
-              </div>
+                  {currentUser.role !== 'attorney_general' && (
+                    <>
+                      {/* Decision Choice */}
+                      <div>
+                        <label className="block font-semibold text-stone-700 mb-1">
+                          نوع القرار القضائي:
+                        </label>
+                        <div className="grid grid-cols-2 gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setDecisionType('approved')}
+                            className={`py-2 px-3 rounded-xl border font-bold flex items-center justify-center gap-1.5 transition-all ${
+                              decisionType === 'approved'
+                                ? 'bg-[#58141E] text-amber-200 border-[#8B2635] shadow-xs'
+                                : 'bg-white text-stone-600 border-stone-200 hover:bg-stone-100'
+                            }`}
+                          >
+                            <CheckCircle2 className="w-3.5 h-3.5 text-[#C5A059]" />
+                            <span>اعتماد وتوجيه</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setDecisionType('rejected')}
+                            className={`py-2 px-3 rounded-xl border font-bold flex items-center justify-center gap-1.5 transition-all ${
+                              decisionType === 'rejected'
+                                ? 'bg-rose-700 text-white border-rose-800 shadow-xs'
+                                : 'bg-white text-stone-600 border-stone-200 hover:bg-stone-100'
+                            }`}
+                          >
+                            <AlertTriangle className="w-3.5 h-3.5" />
+                            <span>رفض المعاملة</span>
+                          </button>
+                        </div>
+                      </div>
 
-              {/* Legal Notice */}
-              <div className="p-3 rounded-xl bg-stone-100 border border-stone-200/80 text-[11px] text-stone-600 leading-relaxed">
-                <span className="font-bold text-stone-900 block mb-0.5">ضوابط النزاهة القضائية:</span>
-                المستند الأصلي محمي ولا يُعدل مطلقاً. سينتج الاعتماد ملف PDF موقعاً مستقلاً يحمل بصمة SHA-256 وسجل تدقيق جنائي غير قابل للحذف.
-              </div>
+                      {/* Destination */}
+                      <div>
+                        <label className="block font-semibold text-stone-700 mb-1">
+                          الإحالة إلى:
+                        </label>
+                        <select
+                          value={directedAt}
+                          onChange={(e) => setDirectedAt(e.target.value)}
+                          className="w-full px-3 py-2 rounded-lg bg-white border border-stone-200 text-xs focus:ring-2 focus:ring-[#58141E]/20"
+                        >
+                          {referralDestinations.map((destination) => (
+                            <option key={destination} value={destination}>
+                              {destination}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      {/* Action Required */}
+                      <div>
+                        <label className="block font-semibold text-stone-700 mb-1">
+                          نوع الإجراء:
+                        </label>
+                        <input
+                          type="text"
+                          value={actionRequired}
+                          onChange={(e) => setActionRequired(e.target.value)}
+                          className="w-full px-3 py-2 rounded-lg bg-white border border-stone-200 text-xs focus:ring-2 focus:ring-[#58141E]/20"
+                        />
+                      </div>
+
+                      {/* Directive Text */}
+                      <div>
+                        <label className="block font-semibold text-stone-700 mb-1">
+                          منطوق التوجيه والقرار الكتابي: <span className="text-red-600">*</span>
+                        </label>
+                        <textarea
+                          rows={3}
+                          value={directiveText}
+                          onChange={(e) => setDirectiveText(e.target.value)}
+                          placeholder="دوّن التوجيه القضائي الصادر مع التأشيرة اليدوية..."
+                          className="w-full p-2.5 rounded-xl bg-white border border-stone-200 text-xs leading-relaxed focus:ring-2 focus:ring-[#58141E]/20"
+                        />
+                      </div>
+
+                      {/* Legal Notice */}
+                      <div className="p-3 rounded-xl bg-stone-100 border border-stone-200/80 text-[11px] text-stone-600 leading-relaxed">
+                        <span className="font-bold text-stone-900 block mb-0.5">ضوابط النزاهة القضائية:</span>
+                        المستند الأصلي محمي ولا يُعدل مطلقاً. سينتج الاعتماد ملف PDF موقعاً مستقلاً يحمل بصمة SHA-256 وسجل تدقيق جنائي غير قابل للحذف.
+                      </div>
+                    </>
+                  )}
                 </>
               )}
 
@@ -1031,7 +1178,9 @@ export const PdfViewerModal: React.FC<PdfViewerModalProps> = ({
                       <>
                         <Send className="w-4 h-4 text-[#C5A059]" />
                         <span>
-                          {decisionType === 'rejected'
+                          {isSectionMode
+                            ? 'حفظ التوقيع بالقلم على مرفق القسم'
+                            : decisionType === 'rejected'
                             ? 'تثبيت قرار الرفض وقفل المعاملة'
                             : currentUser.role === 'attorney_general'
                             ? 'توقيع المرفق وترحيله إلى مدير القسم'

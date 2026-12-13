@@ -3,6 +3,7 @@ import fs from 'fs';
 import path from 'path';
 import bcrypt from 'bcryptjs';
 import { INITIAL_USERS, INITIAL_INBOUND, SENDING_ENTITIES, JUDICIAL_CATEGORIES } from '../data/mockData';
+import { hashPassword } from '../utils/authValidation';
 
 const POSTGRES_MIGRATIONS_DIR = path.resolve(process.cwd(), 'src', 'db', 'migrations');
 const MYSQL_MIGRATIONS_DIR = path.resolve(process.cwd(), 'src', 'db', 'migrations-mysql');
@@ -50,8 +51,15 @@ export async function runMigrations(): Promise<void> {
     // Seed baseline data if empty
     await seedInitialData();
 
-    // Backfill primary_section and section_scopes cleanly for any legacy users
-    const allUsersRes = await db.query<any>('SELECT id, role, section_scopes, primary_section FROM users;');
+    // Backfill primary_section, section_scopes, and unique username cleanly for any legacy users
+    const allUsersRes = await db.query<any>('SELECT id, role, email, username, badge_number, section_scopes, primary_section FROM users ORDER BY created_at ASC;');
+    const seenUsernames = new Set<string>();
+    for (const row of allUsersRes.rows) {
+      if (row.username && String(row.username).trim()) {
+        seenUsernames.add(String(row.username).trim().toLowerCase());
+      }
+    }
+
     for (const u of allUsersRes.rows) {
       let scopes: string[] | null = null;
       if (typeof u.section_scopes === 'string') {
@@ -77,6 +85,24 @@ export async function runMigrations(): Promise<void> {
           'UPDATE users SET section_scopes = $1, primary_section = $2 WHERE id = $3;',
           [JSON.stringify(derivedScopes), derivedPrimary, u.id]
         );
+      }
+
+      if (!u.username || !String(u.username).trim()) {
+        const seedMatch = INITIAL_USERS.find((su) => su.id === u.id);
+        const emailLocal = u.email && String(u.email).includes('@') ? String(u.email).split('@')[0].trim() : '';
+        const baseCandidate = (seedMatch?.username || emailLocal || u.badge_number || u.id).trim() || u.id;
+        let candidate = baseCandidate;
+        let suffix = 2;
+        while (seenUsernames.has(candidate.toLowerCase())) {
+          candidate = `${baseCandidate}_${suffix}`;
+          suffix += 1;
+        }
+        seenUsernames.add(candidate.toLowerCase());
+        await db.query('UPDATE users SET username = $1 WHERE id = $2;', [candidate, u.id]);
+      }
+
+      if (u.email !== null && String(u.email).trim() === '') {
+        await db.query('UPDATE users SET email = NULL WHERE id = $1;', [u.id]);
       }
     }
 
@@ -107,6 +133,21 @@ export async function runMigrations(): Promise<void> {
         await db.query('INSERT INTO migrations (name) VALUES ($1);', [pwMigName]);
         console.log('[Database] Updated all users password to the configured password.');
       }
+
+      const adminMigName = '011_set_admin_credentials_admin123';
+      const adminMigCheck = await db.query<{ count: string }>(
+        'SELECT COUNT(*) as count FROM migrations WHERE name = $1;',
+        [adminMigName]
+      );
+      if (parseInt(adminMigCheck.rows[0]?.count || '0', 10) === 0) {
+        const adminPwHash = await hashPassword('admin123');
+        await db.query(
+          "UPDATE users SET username = $1, password_hash = $2 WHERE id = 'u-3';",
+          ['admin123', adminPwHash]
+        );
+        await db.query('INSERT INTO migrations (name) VALUES ($1);', [adminMigName]);
+        console.log('[Database] Updated admin credentials to admin123.');
+      }
     }
   } catch (err: any) {
     console.error('[FATAL DATABASE ERROR] فشل تنفيذ الترحيلات أو تهيئة قاعدة البيانات:', err.message || err);
@@ -128,25 +169,28 @@ async function seedInitialData(): Promise<void> {
     console.log('[Database] Seeding initial judicial users...');
     const rawConfiguredPassword = (process.env.INITIAL_ADMIN_PASSWORD || '').trim();
     const configuredPassword = rawConfiguredPassword === 'INITIAL_ADMIN_PASSWORD' ? '' : rawConfiguredPassword;
-    if (configuredPassword && configuredPassword.length < 12) {
-      throw new Error('[FATAL DATABASE ERROR] INITIAL_ADMIN_PASSWORD must be configured with at least 12 characters before seeding initial users.');
-    }
     const initialPassword = configuredPassword || (process.env.NODE_ENV === 'test' ? 'Prosecution@2026' : 'mostfa2020');
     const defaultPasswordHash = await bcrypt.hash(initialPassword, 12);
 
+    const adminPasswordHash = process.env.NODE_ENV === 'test'
+      ? defaultPasswordHash
+      : await hashPassword('admin123');
+
     for (const u of INITIAL_USERS) {
+      const userPasswordHash = u.id === 'u-3' ? adminPasswordHash : defaultPasswordHash;
       await db.query(
         `INSERT INTO users (
-          id, national_id, name, role, title, email, password_hash, department, badge_number, status, custom_permissions
-        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11);`,
+          id, national_id, name, username, role, title, email, password_hash, department, badge_number, status, custom_permissions
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12);`,
         [
           u.id,
           `10${Math.floor(10000000 + Math.random() * 90000000)}`,
           u.name,
+          u.username || (u.email ? u.email.split('@')[0] : u.id),
           u.role,
           u.title,
-          u.email,
-          defaultPasswordHash,
+          u.email || null,
+          userPasswordHash,
           u.department,
           u.badgeNumber,
           u.status,

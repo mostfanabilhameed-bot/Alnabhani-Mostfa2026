@@ -19,7 +19,13 @@ import { validateFileContent, validateOfficialPdfBuffer } from '../utils/fileVal
 import crypto from 'crypto';
 import path from 'path';
 import fs from 'fs';
-import bcrypt from 'bcryptjs';
+import {
+  validateUsername,
+  validatePassword,
+  hashPassword,
+  verifyPassword,
+} from '../utils/authValidation';
+import { PdfFlattenService } from '../services/pdfFlattenService';
 import {
   buildStorageKey,
   getManagedObject,
@@ -174,8 +180,19 @@ export const userRepo = {
   },
 
   async findByEmail(email: string): Promise<User | null> {
+    const cleanEmail = String(email || '').trim();
+    if (!cleanEmail) return null;
     const db = await getDb();
-    const res = await db.query<any>('SELECT * FROM users WHERE email = $1;', [email]);
+    const res = await db.query<any>('SELECT * FROM users WHERE LOWER(TRIM(email)) = LOWER(TRIM($1));', [cleanEmail]);
+    if (res.rows.length === 0) return null;
+    return mapDbRowToUser(res.rows[0]);
+  },
+
+  async findByUsername(username: string): Promise<User | null> {
+    const cleanUsername = String(username || '').trim();
+    if (!cleanUsername) return null;
+    const db = await getDb();
+    const res = await db.query<any>('SELECT * FROM users WHERE LOWER(TRIM(username)) = LOWER(TRIM($1));', [cleanUsername]);
     if (res.rows.length === 0) return null;
     return mapDbRowToUser(res.rows[0]);
   },
@@ -187,29 +204,53 @@ export const userRepo = {
   },
 
   async createUser(user: User, rawPassword?: string): Promise<User> {
-    if (!rawPassword || rawPassword.length < 12) {
-      throw new Error('يجب تعيين كلمة مرور لا تقل عن 12 حرفاً عند إنشاء مستخدم جديد.');
+    const usernameCheck = validateUsername(user.username);
+    if (!usernameCheck.valid) {
+      throw new Error(usernameCheck.error || 'اسم المستخدم إلزامي.');
     }
+    const pwCheck = validatePassword(rawPassword);
+    if (!pwCheck.valid) {
+      throw new Error(pwCheck.error || 'كلمة المرور مطلوبة عند إنشاء مستخدم جديد.');
+    }
+    if (!user.name?.trim()) {
+      throw new Error('اسم الموظف الكامل إلزامي.');
+    }
+
     const db = await getDb();
+    const existingByUsername = await this.findByUsername(usernameCheck.normalized);
+    if (existingByUsername) {
+      throw new Error('اسم المستخدم مستخدم مسبقاً، يرجى اختيار اسم مستخدم آخر.');
+    }
+
+    const cleanEmail = user.email?.trim() ? user.email.trim() : null;
+    if (cleanEmail) {
+      const existingByEmail = await this.findByEmail(cleanEmail);
+      if (existingByEmail) {
+        throw new Error('البريد الإلكتروني مستخدم مسبقاً.');
+      }
+    }
+
     const userId = user.id?.trim() || `u-${crypto.randomUUID().slice(0, 8)}`;
-    const passwordHash = await bcrypt.hash(rawPassword, 12);
+    const passwordHash = await hashPassword(rawPassword!);
     const nationalId = `10${Math.floor(10000000 + Math.random() * 90000000)}`;
     const normalizedScopes = normalizeSectionScopes(user.role, user.sectionScopes ?? (user.primarySection ? [user.primarySection] : undefined));
     const primarySection = resolvePrimarySection(user.role, normalizedScopes);
+    const department = (user.department || SECTION_DEFINITIONS[primarySection].label).trim();
 
     await db.query(
       `INSERT INTO users (
-        id, national_id, name, role, title, email, password_hash, department, badge_number, status, custom_permissions, section_scopes, primary_section
-      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13);`,
+        id, national_id, name, username, role, title, email, password_hash, department, badge_number, status, custom_permissions, section_scopes, primary_section
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14);`,
       [
         userId,
         nationalId,
-        user.name,
+        user.name.trim(),
+        usernameCheck.normalized,
         user.role,
-        user.title || 'موظف',
-        user.email,
+        user.title?.trim() || 'موظف',
+        cleanEmail,
         passwordHash,
-        user.department,
+        department,
         user.badgeNumber || `EMP-${Math.floor(1000 + Math.random() * 9000)}`,
         user.status || 'active',
         JSON.stringify(user.customPermissions || {}),
@@ -225,11 +266,20 @@ export const userRepo = {
     const db = await getDb();
     const existing = await this.findById(userId);
     if (!existing) throw new Error('المستخدم المطلوب غير موجود.');
+
     const nextName = (data.name ?? existing.name).trim();
-    const nextEmail = (data.email ?? existing.email).trim();
+    const usernameCheck = validateUsername(data.username ?? existing.username);
+    if (!usernameCheck.valid) {
+      throw new Error(usernameCheck.error || 'اسم المستخدم إلزامي.');
+    }
+    const nextUsername = usernameCheck.normalized;
+
+    const rawEmailInput = data.email !== undefined ? data.email : existing.email;
+    const nextEmail = rawEmailInput?.trim() ? rawEmailInput.trim() : null;
+
     const nextRole = (data.role ?? existing.role) as UserRole;
-    if (!nextName || !nextEmail) {
-      throw new Error('الاسم والبريد حقول إلزامية.');
+    if (!nextName) {
+      throw new Error('اسم الموظف الكامل إلزامي.');
     }
     if (!['admin', 'dept_head', 'finance_general_manager', 'prosecution_general_manager', 'attorney_general', 'clerk'].includes(nextRole)) {
       throw new Error('الدور الإداري غير صالح.');
@@ -237,8 +287,27 @@ export const userRepo = {
     if (data.status && !['active', 'suspended'].includes(data.status)) {
       throw new Error('حالة المستخدم غير صالحة.');
     }
-    const duplicate = await this.findByEmail(nextEmail);
-    if (duplicate && duplicate.id !== userId) throw new Error('البريد الإلكتروني مستخدم مسبقاً.');
+
+    const duplicateUsername = await this.findByUsername(nextUsername);
+    if (duplicateUsername && duplicateUsername.id !== userId) {
+      throw new Error('اسم المستخدم مستخدم مسبقاً.');
+    }
+    if (nextEmail) {
+      const duplicateEmail = await this.findByEmail(nextEmail);
+      if (duplicateEmail && duplicateEmail.id !== userId) {
+        throw new Error('البريد الإلكتروني مستخدم مسبقاً.');
+      }
+    }
+
+    const shouldUpdatePassword = rawPassword !== undefined && rawPassword.length > 0;
+    let nextPasswordHash: string | null = null;
+    if (shouldUpdatePassword) {
+      const pwCheck = validatePassword(rawPassword);
+      if (!pwCheck.valid) {
+        throw new Error(pwCheck.error || 'كلمة المرور غير صالحة.');
+      }
+      nextPasswordHash = await hashPassword(rawPassword!);
+    }
 
     const requestedScopes = data.sectionScopes ?? (data.primarySection ? [data.primarySection] : undefined);
     const normalizedScopes = normalizeSectionScopes(nextRole, requestedScopes, existing.sectionScopes);
@@ -260,13 +329,16 @@ export const userRepo = {
 
     await db.query(
       `UPDATE users
-       SET name = $1, role = $2, title = $3, email = $4, department = $5,
-           badge_number = $6, status = $7, section_scopes = $8, primary_section = $9, custom_permissions = $10${rawPassword ? ', password_hash = $11' : ''}
-       WHERE id = $${rawPassword ? 12 : 11};`,
-      rawPassword
-        ? [nextName, nextRole, data.title?.trim() || existing.title, nextEmail, nextDepartment, data.badgeNumber || existing.badgeNumber, data.status || existing.status, JSON.stringify(normalizedScopes), primarySection, JSON.stringify(nextCustomPermissions), await bcrypt.hash(rawPassword, 12), userId]
-        : [nextName, nextRole, data.title?.trim() || existing.title, nextEmail, nextDepartment, data.badgeNumber || existing.badgeNumber, data.status || existing.status, JSON.stringify(normalizedScopes), primarySection, JSON.stringify(nextCustomPermissions), userId]
+       SET name = $1, username = $2, role = $3, title = $4, email = $5, department = $6,
+           badge_number = $7, status = $8, section_scopes = $9, primary_section = $10, custom_permissions = $11${shouldUpdatePassword ? ', password_hash = $12' : ''}
+       WHERE id = $${shouldUpdatePassword ? 13 : 12};`,
+      shouldUpdatePassword
+        ? [nextName, nextUsername, nextRole, data.title?.trim() || existing.title, nextEmail, nextDepartment, data.badgeNumber || existing.badgeNumber, data.status || existing.status, JSON.stringify(normalizedScopes), primarySection, JSON.stringify(nextCustomPermissions), nextPasswordHash, userId]
+        : [nextName, nextUsername, nextRole, data.title?.trim() || existing.title, nextEmail, nextDepartment, data.badgeNumber || existing.badgeNumber, data.status || existing.status, JSON.stringify(normalizedScopes), primarySection, JSON.stringify(nextCustomPermissions), userId]
     );
+    if (data.status === 'suspended') {
+      await db.query('DELETE FROM sessions WHERE user_id = $1;', [userId]);
+    }
     return (await this.findById(userId))!;
   },
 
@@ -311,13 +383,20 @@ export const userRepo = {
     return (await this.findById(userId))!;
   },
 
-  async validateCredentials(email: string, rawPassword: string): Promise<User | null> {
+  async validateCredentials(username: string, rawPassword: string): Promise<User | null> {
+    const usernameCheck = validateUsername(username);
+    const pwCheck = validatePassword(rawPassword);
+    if (!usernameCheck.valid || !pwCheck.valid) return null;
+
     const db = await getDb();
-    const res = await db.query<any>('SELECT * FROM users WHERE email = $1 AND status = \'active\';', [email]);
+    const res = await db.query<any>(
+      'SELECT * FROM users WHERE LOWER(TRIM(username)) = LOWER(TRIM($1)) AND status = \'active\';',
+      [usernameCheck.normalized]
+    );
     if (res.rows.length === 0) return null;
     const row = res.rows[0];
 
-    const match = await bcrypt.compare(rawPassword, row.password_hash);
+    const match = await verifyPassword(rawPassword, row.password_hash);
     if (!match) return null;
 
     // Update last login
@@ -398,10 +477,11 @@ function mapDbRowToUser(row: any): User {
 
   return {
     id: row.id,
+    username: row.username || '',
     name: row.name,
     role: row.role as UserRole,
     title: row.title,
-    email: row.email,
+    email: row.email || '',
     department: row.department,
     badgeNumber: row.badge_number,
     status: row.status,
@@ -845,6 +925,148 @@ export const sectionInboundRepo = {
       [id, recordId, user.id, user.name, data.directiveText.trim(), data.directiveText.trim(), directedAt, actionRequired]
     );
     return (await this.listActions(sec, recordId)).at(-1);
+  },
+
+  async approveSignedPdf(
+    section: SectionCode,
+    recordId: string,
+    data: {
+      strokes: any[];
+      directiveText?: string;
+      directedAt?: string;
+      actionRequired?: string;
+      decisionType?: 'approved' | 'rejected' | 'referred';
+    },
+    user: User
+  ): Promise<{ record: SectionInboundRecord; action: any; signedDocument: any }> {
+    const sec = assertIndependentSection(section);
+    const db = await getDb();
+    const table = sectionRecordTable(sec);
+    const histTable = sectionHistoryTable(sec);
+
+    const record = await this.findById(sec, recordId, true);
+    if (!record) {
+      throw new InboundValidationError('المعاملة غير موجودة ضمن القسم المحدد.', 404);
+    }
+
+    if (!Array.isArray(data.strokes) || data.strokes.length === 0) {
+      throw new InboundValidationError('يرجى رسم التوقيع أو التأشيرة بالقلم على المستند أولاً.');
+    }
+
+    const { buffer: originalPdfBuffer } = await this.getAttachmentWithVerification(sec, recordId, true);
+    const nowIsoDate = new Date().toISOString().replace('T', ' ').substring(0, 16);
+    const directiveText = (data.directiveText || '').trim();
+    const directedAt = (data.directedAt || SECTION_DEFINITIONS[sec].label).trim();
+    const actionRequired = (data.actionRequired || 'التنفيذ وفق التوجيه والتوقيع بالقلم').trim();
+    const decisionType = data.decisionType || 'approved';
+
+    const flattenResult = await PdfFlattenService.flattenAndSign(originalPdfBuffer, data.strokes, {
+      inboundNumber: record.inboundNumber,
+      directedBy: user.name,
+      directiveDate: nowIsoDate,
+      directiveText: directiveText || undefined,
+      actionRequired: directiveText ? actionRequired : undefined,
+      decisionType,
+    });
+
+    const signedPdfBuffer = Buffer.from(flattenResult.signedPdfBytes);
+    const safeNum = record.inboundNumber.replace(/[^\w.\-\u0600-\u06FF]/g, '_');
+    const signedFileName = `${safeNum}_Signed_${Date.now()}.pdf`;
+    const sigId = `section-action-${crypto.randomUUID()}`;
+
+    let storedPath: string;
+    if (usesManagedObjectStorage()) {
+      storedPath = await putManagedObject(
+        buildStorageKey(SECTION_ATTACHMENT_FOLDERS[sec].toLowerCase(), `${record.inboundYear}_${safeNum}`, signedFileName),
+        signedPdfBuffer,
+        'application/pdf'
+      );
+    } else {
+      const txDir = getSectionTransactionAttachmentDir(sec, record.inboundYear, record.inboundNumber);
+      storedPath = path.join(txDir, signedFileName);
+      fs.writeFileSync(storedPath, signedPdfBuffer);
+    }
+
+    try {
+      await db.query(
+        `INSERT INTO section_record_actions (id, section_code, record_id, action_type, directive_text, directed_at, action_required, signed_file_name, signed_file_path, signed_by_id, signed_by_name, is_locked)
+         VALUES ($1, $2, $3, 'signature', $4, $5, $6, $7, $8, $9, $10, TRUE);`,
+        [
+          sigId,
+          sec,
+          recordId,
+          directiveText || 'تم التوقيع بالقلم الإلكتروني داخل النظام',
+          directedAt,
+          actionRequired,
+          signedFileName,
+          storedPath,
+          user.id,
+          user.name,
+        ]
+      );
+      await db.query(
+        `INSERT INTO ${histTable} (id, record_id, action_type, actor_id, actor_name, details, signed_file_name, signed_file_path, directive_text, directed_at, action_required, is_locked)
+         VALUES ($1, $2, 'signature', $3, $4, $5, $6, $7, $8, $9, $10, TRUE);`,
+        [
+          sigId,
+          recordId,
+          user.id,
+          user.name,
+          `توقيع المرفق بالقلم الإلكتروني (${signedFileName})`,
+          signedFileName,
+          storedPath,
+          directiveText || null,
+          directedAt,
+          actionRequired,
+        ]
+      );
+
+      if (directiveText) {
+        const dirId = `section-action-${crypto.randomUUID()}`;
+        await db.query(
+          `INSERT INTO section_record_actions (id, section_code, record_id, action_type, directive_text, directed_at, action_required, signed_by_id, signed_by_name, is_locked)
+           VALUES ($1, $2, $3, 'directive', $4, $5, $6, $7, $8, TRUE);`,
+          [dirId, sec, recordId, directiveText, directedAt, actionRequired, user.id, user.name]
+        );
+        await db.query(
+          `INSERT INTO ${histTable} (id, record_id, action_type, actor_id, actor_name, details, directive_text, directed_at, action_required, is_locked)
+           VALUES ($1, $2, 'directive', $3, $4, $5, $6, $7, $8, TRUE);`,
+          [dirId, recordId, user.id, user.name, directiveText, directiveText, directedAt, actionRequired]
+        );
+      }
+
+      if (record.status !== 'archived') {
+        const nextStatus: SectionInboundRecord['status'] = directiveText ? 'completed' : 'in_progress';
+        await db.query(
+          `UPDATE ${table} SET workflow_status = $1, updated_at = NOW(), updated_by_id = $2, updated_by_name = $3 WHERE id = $4;`,
+          [nextStatus, user.id, user.name, recordId]
+        );
+      }
+    } catch (error) {
+      try {
+        if (!isManagedStoragePath(storedPath) && fs.existsSync(storedPath)) fs.unlinkSync(storedPath);
+      } catch { /* best effort cleanup */ }
+      throw error;
+    }
+
+    const updatedRecord = (await this.findById(sec, recordId, true))!;
+    const actions = await this.listActions(sec, recordId);
+    const createdAction = actions.find((a) => a.id === sigId) || actions.at(-1);
+    const sizeFormatted = `${(flattenResult.sizeBytes / 1024).toFixed(1)} KB`;
+
+    return {
+      record: updatedRecord,
+      action: createdAction,
+      signedDocument: {
+        id: sigId,
+        name: signedFileName,
+        sha256: flattenResult.sha256,
+        size: sizeFormatted,
+        signedBy: user.name,
+        signedAt: nowIsoDate,
+        downloadUrl: `/api/sections/${sec}/records/${recordId}/actions/${sigId}/signed-pdf`,
+      },
+    };
   },
 
   async getSignedActionFile(section: SectionCode, recordId: string, actionId: string, includeConfidential = false): Promise<{ fileName: string; buffer: Buffer }> {

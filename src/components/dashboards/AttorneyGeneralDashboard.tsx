@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Scale,
   AlertCircle,
@@ -11,6 +11,9 @@ import {
   Calendar,
   Tag,
   MessageSquare,
+  ArrowLeft,
+  Wallet,
+  Building2,
 } from 'lucide-react';
 import { InboundTransaction, InboundStats, User } from '../../types';
 import {
@@ -31,12 +34,53 @@ interface AttorneyGeneralDashboardProps {
 }
 
 export const AttorneyGeneralDashboard: React.FC<AttorneyGeneralDashboardProps> = ({
+  currentUser,
   transactions,
   stats,
   onSelectTransaction,
   onOpenPdfViewer,
+  onNavigateTab,
 }) => {
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
+  const [sectionCounts, setSectionCounts] = useState<{
+    financeTotal: number;
+    financePending: number;
+    prosecutionTotal: number;
+    prosecutionPending: number;
+  }>({
+    financeTotal: 0,
+    financePending: 0,
+    prosecutionTotal: 0,
+    prosecutionPending: 0,
+  });
+
+  useEffect(() => {
+    if (currentUser.role !== 'attorney_general' && currentUser.role !== 'admin') return;
+    let active = true;
+    const loadSectionCounts = async () => {
+      try {
+        const [financeRes, prosecutionRes] = await Promise.all([
+          api.getSectionRecords('FINANCE'),
+          api.getSectionRecords('PROSECUTION_ADMINISTRATION'),
+        ]);
+        if (!active) return;
+        const fin = financeRes.records || [];
+        const pros = prosecutionRes.records || [];
+        setSectionCounts({
+          financeTotal: fin.length,
+          financePending: fin.filter((r) => r.status === 'new').length,
+          prosecutionTotal: pros.length,
+          prosecutionPending: pros.filter((r) => r.status === 'new').length,
+        });
+      } catch {
+        // Ignore gracefully if section endpoints are unavailable
+      }
+    };
+    void loadSectionCounts();
+    return () => {
+      active = false;
+    };
+  }, [currentUser.role]);
 
   // Pending AG Queue: Items awaiting Attorney General review & directive
   const agPendingList = transactions.filter(
@@ -126,6 +170,63 @@ export const AttorneyGeneralDashboard: React.FC<AttorneyGeneralDashboardProps> =
             <CheckCircle2 className="w-5 h-5" />
           </div>
         </div>
+      </div>
+
+      {/* Independent Sections Pen-Signing Quick Access */}
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <button
+          type="button"
+          onClick={() => onNavigateTab('finance')}
+          className="text-right bg-white hover:bg-amber-50/40 p-5 rounded-2xl border border-stone-200 hover:border-[#58141E]/50 shadow-xs transition-all flex items-center justify-between gap-4 group"
+        >
+          <div className="flex items-start gap-3.5">
+            <div className="w-11 h-11 rounded-xl bg-[#58141E]/10 text-[#58141E] border border-[#58141E]/20 flex items-center justify-center shrink-0">
+              <Wallet className="w-5 h-5" />
+            </div>
+            <div>
+              <div className="text-sm font-bold text-stone-900 group-hover:text-[#58141E]">
+                قسم الشئون المالية — التوقيع بالقلم على مرفقات الوارد
+              </div>
+              <div className="text-xs text-stone-500 mt-1">
+                إجمالي القيود: <strong className="font-mono text-stone-800">{sectionCounts.financeTotal}</strong>
+                {' • '}
+                جديد بانتظار الإجراء: <strong className="font-mono text-[#58141E]">{sectionCounts.financePending}</strong>
+              </div>
+            </div>
+          </div>
+          <span className="px-3 py-1.5 rounded-xl bg-[#58141E] text-white text-xs font-bold inline-flex items-center gap-1.5 shrink-0">
+            <PenTool className="w-3.5 h-3.5 text-[#C5A059]" />
+            <span>دخول</span>
+            <ArrowLeft className="w-3.5 h-3.5" />
+          </span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => onNavigateTab('prosecution_admin')}
+          className="text-right bg-white hover:bg-amber-50/40 p-5 rounded-2xl border border-stone-200 hover:border-[#58141E]/50 shadow-xs transition-all flex items-center justify-between gap-4 group"
+        >
+          <div className="flex items-start gap-3.5">
+            <div className="w-11 h-11 rounded-xl bg-[#58141E]/10 text-[#58141E] border border-[#58141E]/20 flex items-center justify-center shrink-0">
+              <Building2 className="w-5 h-5" />
+            </div>
+            <div>
+              <div className="text-sm font-bold text-stone-900 group-hover:text-[#58141E]">
+                قسم إدارة النيابات — التوقيع بالقلم على مرفقات الوارد
+              </div>
+              <div className="text-xs text-stone-500 mt-1">
+                إجمالي القيود: <strong className="font-mono text-stone-800">{sectionCounts.prosecutionTotal}</strong>
+                {' • '}
+                جديد بانتظار الإجراء: <strong className="font-mono text-[#58141E]">{sectionCounts.prosecutionPending}</strong>
+              </div>
+            </div>
+          </div>
+          <span className="px-3 py-1.5 rounded-xl bg-[#58141E] text-white text-xs font-bold inline-flex items-center gap-1.5 shrink-0">
+            <PenTool className="w-3.5 h-3.5 text-[#C5A059]" />
+            <span>دخول</span>
+            <ArrowLeft className="w-3.5 h-3.5" />
+          </span>
+        </button>
       </div>
 
       {/* Main Judicial Inbound Action Queue */}

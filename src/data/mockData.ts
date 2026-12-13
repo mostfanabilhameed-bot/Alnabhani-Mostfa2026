@@ -3,6 +3,7 @@ import { InboundTransaction, User, RolePermissionConfig } from '../types';
 export const INITIAL_USERS: User[] = [
   {
     id: 'u-1',
+    username: 'attorney.general',
     name: 'معالي المستشار / النائب العام',
     role: 'attorney_general',
     title: 'النائب العام للجمهورية',
@@ -14,6 +15,7 @@ export const INITIAL_USERS: User[] = [
   },
   {
     id: 'u-2',
+    username: 'a.sudeiri',
     name: 'المستشار الدكتور / أحمد بن خالد السديري',
     role: 'dept_head',
     title: 'مدير عام الاتصالات الإدارية وقيد الوارد',
@@ -25,6 +27,7 @@ export const INITIAL_USERS: User[] = [
   },
   {
     id: 'u-3',
+    username: 'admin123',
     name: 'المهندس / عمر بن صالح المنصور',
     role: 'admin',
     title: 'مدير إدارة النظم وتقنية المعلومات',
@@ -36,6 +39,7 @@ export const INITIAL_USERS: User[] = [
   },
   {
     id: 'u-4',
+    username: 'm.roqi',
     name: 'الأستاذ / ماجد بن فهد الروقي',
     role: 'clerk',
     title: 'مأمور قيد الوارد الأول',
@@ -47,6 +51,7 @@ export const INITIAL_USERS: User[] = [
   },
   {
     id: 'u-5',
+    username: 'n.tamimi',
     name: 'الأستاذة / نورة بنت عبدالله التميمي',
     role: 'clerk',
     title: 'مأمور قيد ومعالجة وتدقيق الوارد',

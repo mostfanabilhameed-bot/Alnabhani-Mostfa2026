@@ -203,9 +203,9 @@ export default function App() {
     showToast('لا يمكن تبديل هوية المستخدم من داخل الجلسة. سجّل الخروج ثم ادخل بالحساب المطلوب.', true);
   };
 
-  const handleLoginAsRole = async (email: string, role: UserRole, password: string) => {
+  const handleLogin = async (username: string, password: string) => {
     try {
-      const res = await api.login(email.trim() || role, password);
+      const res = await api.login(username.trim(), password);
       setCurrentUser(res.user);
       setIsAuthenticated(true);
       setReportInitialSection(undefined);
@@ -404,6 +404,7 @@ export default function App() {
       showToast(`تم إنشاء وتوثيق حساب المستخدم ${res.user.name} وربطه بالقسم بنجاح.`);
     } catch (err: any) {
       showToast(err.message || 'فشل إضافة المستخدم', true);
+      throw err;
     }
   };
 
@@ -415,6 +416,7 @@ export default function App() {
       showToast(`تم تعديل بيانات المستخدم ${res.user.name} ومزامنة صلاحيات القسم في قاعدة البيانات.`);
     } catch (err: any) {
       showToast(err.message || 'فشل تعديل بيانات المستخدم', true);
+      throw err;
     }
   };
 
@@ -476,7 +478,7 @@ export default function App() {
   const primarySection = getPrimarySection(currentUser);
 
   if (!isAuthenticated) {
-    return <LoginPage onLoginAsRole={handleLoginAsRole} />;
+    return <LoginPage onLogin={handleLogin} />;
   }
 
   return (

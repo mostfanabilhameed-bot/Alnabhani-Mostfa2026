@@ -18,10 +18,12 @@ import {
   Inbox,
   FileSpreadsheet,
   Filter,
+  PenTool,
 } from 'lucide-react';
 import { SectionCode, SectionInboundRecord, User } from '../types';
 import { SECTION_DEFINITIONS, canAccessSection, hasUserPermission } from '../utils/permissionGuard';
 import { api } from '../api/client';
+import { PdfViewerModal } from './pdf/PdfViewerModal';
 
 interface SectionWorkspaceViewProps {
   section: Exclude<SectionCode, 'PRIMARY_INBOUND'>;
@@ -62,10 +64,12 @@ export const SectionWorkspaceView: React.FC<SectionWorkspaceViewProps> = ({
       (currentUser.role === 'admin' || currentUser.role === 'finance_general_manager')) ||
     (section === 'PROSECUTION_ADMINISTRATION' &&
       (currentUser.role === 'admin' || currentUser.role === 'prosecution_general_manager'));
+  const canPenSign = currentUser.role === 'attorney_general' || currentUser.role === 'admin';
 
   const [records, setRecords] = useState<SectionInboundRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [successNotice, setSuccessNotice] = useState<string | null>(null);
   const [search, setSearch] = useState('');
   const [status, setStatus] = useState<'all' | SectionInboundRecord['status']>('all');
   const [urgency, setUrgency] = useState<'all' | string>('all');
@@ -73,6 +77,7 @@ export const SectionWorkspaceView: React.FC<SectionWorkspaceViewProps> = ({
   const [dateTo, setDateTo] = useState('');
 
   const [selected, setSelected] = useState<SectionInboundRecord | null>(null);
+  const [signingRecord, setSigningRecord] = useState<SectionInboundRecord | null>(null);
   const [draft, setDraft] = useState<Partial<SectionInboundRecord>>({});
   const [saving, setSaving] = useState(false);
   const [actions, setActions] = useState<any[]>([]);
@@ -231,7 +236,7 @@ export const SectionWorkspaceView: React.FC<SectionWorkspaceViewProps> = ({
         section,
         record.id,
         action.id,
-        action.signed_pdf_name || `signed_${record.inboundNumber}.pdf`
+        action.signed_file_name || action.signed_pdf_name || `signed_${record.inboundNumber}.pdf`
       );
     } catch (err: any) {
       setError(err.message || 'تعذر تنزيل المستند الموقع.');
@@ -460,6 +465,19 @@ export const SectionWorkspaceView: React.FC<SectionWorkspaceViewProps> = ({
           </div>
         )}
 
+        {successNotice && (
+          <div className="m-4 p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs flex items-center justify-between gap-2">
+            <span className="font-semibold">{successNotice}</span>
+            <button
+              type="button"
+              onClick={() => setSuccessNotice(null)}
+              className="text-emerald-700 hover:text-emerald-900"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        )}
+
         {loading ? (
           <div className="p-8 text-center text-xs text-stone-500">جارٍ تحميل قيود القسم...</div>
         ) : records.length === 0 ? (
@@ -519,6 +537,17 @@ export const SectionWorkspaceView: React.FC<SectionWorkspaceViewProps> = ({
                       </td>
                       <td className="p-3 whitespace-nowrap">
                         <div className="flex items-center gap-2">
+                          {canPenSign && record.status !== 'archived' && (
+                            <button
+                              type="button"
+                              onClick={() => setSigningRecord(record)}
+                              className="px-2.5 py-1 rounded-lg bg-[#58141E] hover:bg-[#4A0E17] text-white text-[11px] font-bold inline-flex items-center gap-1 shadow-xs"
+                              title="فتح المرفق والتوقيع بالقلم مباشرة"
+                            >
+                              <PenTool className="w-3.5 h-3.5 text-[#C5A059]" />
+                              <span>توقيع بالقلم</span>
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() => void handlePreviewAttachment(record)}
@@ -663,7 +692,17 @@ export const SectionWorkspaceView: React.FC<SectionWorkspaceViewProps> = ({
                   <Paperclip className="w-4 h-4 text-[#58141E]" />
                   <span className="font-semibold">{selected.attachmentName}</span>
                 </div>
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  {canPenSign && selected.status !== 'archived' && (
+                    <button
+                      type="button"
+                      onClick={() => setSigningRecord(selected)}
+                      className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold inline-flex items-center gap-1.5"
+                    >
+                      <PenTool className="w-3.5 h-3.5" />
+                      <span>توقيع بالقلم مباشرة</span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => void handlePreviewAttachment(selected)}
@@ -696,10 +735,22 @@ export const SectionWorkspaceView: React.FC<SectionWorkspaceViewProps> = ({
             </div>
 
             {/* AG / Admin Signature & Directive Box */}
-            {(currentUser.role === 'attorney_general' || currentUser.role === 'admin') && (
+            {canPenSign && (
               <div className="border-t border-stone-200 pt-3 space-y-3">
-                <div className="text-xs font-bold text-[#58141E]">
-                  توقيع النائب العام والتوجيه بالقلم
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="text-xs font-bold text-[#58141E]">
+                    توقيع النائب العام والتوجيه بالقلم
+                  </div>
+                  {selected.status !== 'archived' && (
+                    <button
+                      type="button"
+                      onClick={() => setSigningRecord(selected)}
+                      className="px-3.5 py-2 rounded-xl bg-gradient-to-r from-[#58141E] to-[#4A0E17] hover:brightness-110 text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-xs"
+                    >
+                      <PenTool className="w-3.5 h-3.5 text-[#C5A059]" />
+                      <span>فتح المرفق للتوقيع بالقلم داخل النظام</span>
+                    </button>
+                  )}
                 </div>
                 <div className="flex flex-wrap gap-2 items-center">
                   <input
@@ -743,28 +794,46 @@ export const SectionWorkspaceView: React.FC<SectionWorkspaceViewProps> = ({
             {actions.length > 0 && (
               <div className="space-y-1.5 border-t border-stone-200 pt-3">
                 <div className="text-xs font-bold text-stone-700">سجل التوقيعات والتوجيهات</div>
-                {actions.map((action) => (
-                  <div
-                    key={action.id}
-                    className="text-[11px] text-stone-700 bg-stone-50 rounded-lg p-2.5 flex items-center justify-between gap-2"
-                  >
-                    <span>
-                      {action.action_type === 'signature'
-                        ? `تم توقيع المرفق بالقلم بواسطة ${action.signed_by_name}`
-                        : `تم اعتماد التوجيه بواسطة ${action.signed_by_name}: ${action.directive_text}`}
-                    </span>
-                    {action.action_type === 'signature' && action.signed_pdf_path && (
-                      <button
-                        type="button"
-                        onClick={() => void handleDownloadSignedPdf(selected, action)}
-                        className="px-2.5 py-1 rounded bg-white border border-stone-200 text-[#58141E] font-bold inline-flex items-center gap-1"
-                      >
-                        <Download className="w-3 h-3" />
-                        تنزيل الموقع
-                      </button>
-                    )}
-                  </div>
-                ))}
+                {actions.map((action) => {
+                  const hasSignedFile = Boolean(
+                    action.signedDownloadUrl || action.signed_pdf_path || action.signed_file_name
+                  );
+                  return (
+                    <div
+                      key={action.id}
+                      className="text-[11px] text-stone-700 bg-stone-50 rounded-lg p-2.5 flex items-center justify-between gap-2"
+                    >
+                      <div>
+                        <span>
+                          {action.action_type === 'signature'
+                            ? `تم توقيع المرفق بالقلم بواسطة ${action.signed_by_name}`
+                            : action.action_type === 'directive'
+                            ? `تم اعتماد التوجيه بواسطة ${action.signed_by_name}${action.directive_text ? `: ${action.directive_text}` : ''}`
+                            : action.action_type === 'created'
+                            ? `تم تسجيل المعاملة بواسطة ${action.signed_by_name}${action.details ? ` — ${action.details}` : ''}`
+                            : action.action_type === 'updated'
+                            ? `تم تحديث المعاملة بواسطة ${action.signed_by_name}${action.details ? ` — ${action.details}` : ''}`
+                            : `${action.signed_by_name}${action.directive_text || action.details ? `: ${action.directive_text || action.details}` : ''}`}
+                        </span>
+                        {(action.signed_at || action.directed_at || action.created_at) && (
+                          <span className="block text-[10px] text-stone-400 font-mono mt-0.5">
+                            {String(action.signed_at || action.directed_at || action.created_at).slice(0, 19).replace('T', ' ')}
+                          </span>
+                        )}
+                      </div>
+                      {action.action_type === 'signature' && hasSignedFile && (
+                        <button
+                          type="button"
+                          onClick={() => void handleDownloadSignedPdf(selected, action)}
+                          className="px-2.5 py-1 rounded bg-white border border-stone-200 text-[#58141E] font-bold inline-flex items-center gap-1 shrink-0"
+                        >
+                          <Download className="w-3 h-3" />
+                          تنزيل الموقع
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
             )}
 
@@ -805,6 +874,39 @@ export const SectionWorkspaceView: React.FC<SectionWorkspaceViewProps> = ({
           </div>
         </div>
       )}
+
+      <PdfViewerModal
+        isOpen={Boolean(signingRecord)}
+        onClose={() => setSigningRecord(null)}
+        currentUser={currentUser}
+        sectionContext={
+          signingRecord
+            ? {
+                section,
+                record: signingRecord,
+                onSigned: (res) => {
+                  setRecords((items) =>
+                    items.map((item) => (item.id === res.record.id ? res.record : item))
+                  );
+                  if (selected?.id === res.record.id) {
+                    setSelected(res.record);
+                    setDraft(res.record);
+                    void api
+                      .getSectionActions(section, res.record.id)
+                      .then((actionRes) => setActions(actionRes.actions))
+                      .catch(() => {
+                        if (res.action) setActions((prev) => [...prev, res.action]);
+                      });
+                  }
+                  setSuccessNotice(
+                    `تم توقيع المرفق بالقلم بنجاح وحفظه داخل مجلد ${definition.label} للمعاملة ${res.record.inboundNumber}.`
+                  );
+                  setSigningRecord(null);
+                },
+              }
+            : null
+        }
+      />
     </div>
   );
 };

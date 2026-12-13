@@ -72,17 +72,15 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
 }
 
 export const api = {
-  // 1. Auth: Login with explicit password verification; never ship a default credential.
-  login: async (emailOrRole: string, password: string) => {
+  // 1. Auth: Login strictly with username + password
+  login: async (username: string, password: string) => {
+    const cleanUsername = username.trim();
+    if (!cleanUsername) throw new Error('اسم المستخدم مطلوب لتسجيل الدخول.');
     if (!password) throw new Error('كلمة المرور مطلوبة لتسجيل الدخول.');
-    const isEmail = emailOrRole.includes('@');
-    const payload = isEmail
-      ? { email: emailOrRole, password }
-      : { role: emailOrRole, password };
 
     const res = await request<{ user: User; token: string; csrfToken?: string }>('/api/auth/login', {
       method: 'POST',
-      body: JSON.stringify(payload),
+      body: JSON.stringify({ username: cleanUsername, password }),
     });
 
     if (res.token) {
@@ -92,10 +90,6 @@ export const api = {
       setApiAuthUser(res.user);
     }
     return res;
-  },
-
-  getLoginOptions: async () => {
-    return request<{ users: Array<Pick<User, 'id' | 'name' | 'title' | 'role' | 'email' | 'primarySection' | 'sectionScopes'>> }>('/api/auth/login-options');
   },
 
   logout: async () => {
@@ -267,6 +261,22 @@ export const api = {
   },
 
   addSectionDirective: async (section: Exclude<SectionCode, 'PRIMARY_INBOUND'>, id: string, data: { directiveText: string; directedAt?: string; actionRequired?: string }) => request<{ section: SectionCode; action: any }>(`/api/sections/${section}/records/${id}/directive`, { method: 'POST', body: JSON.stringify(data) }),
+
+  approveSectionSignedPdf: async (
+    section: Exclude<SectionCode, 'PRIMARY_INBOUND'>,
+    id: string,
+    data: {
+      strokes: any[];
+      directiveText?: string;
+      directedAt?: string;
+      actionRequired?: string;
+      decisionType?: 'approved' | 'rejected' | 'referred';
+    }
+  ) =>
+    request<{ section: SectionCode; record: SectionInboundRecord; action: any; signedDocument: any }>(
+      `/api/sections/${section}/records/${id}/approve-signed-pdf`,
+      { method: 'POST', body: JSON.stringify(data) }
+    ),
 
   registerSectionInbound: async (
     section: Exclude<SectionCode, 'PRIMARY_INBOUND'>,
