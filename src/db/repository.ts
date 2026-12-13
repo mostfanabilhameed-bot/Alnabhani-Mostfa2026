@@ -373,12 +373,13 @@ export const userRepo = {
 
   async updateCustomPermissions(
     userId: string,
-    customPermissions: Partial<Record<PermissionKey, boolean>>
+    customPermissions: Partial<Record<PermissionKey, boolean>>,
+    sectionPermissions: User['sectionPermissions'] = {},
   ): Promise<User> {
     const db = await getDb();
     await db.query(
       'UPDATE users SET custom_permissions = $1 WHERE id = $2;',
-      [JSON.stringify(customPermissions), userId]
+      [JSON.stringify({ ...customPermissions, sectionPermissions }), userId]
     );
     return (await this.findById(userId))!;
   },
@@ -462,6 +463,8 @@ function mapDbRowToUser(row: any): User {
   } else if (typeof row.custom_permissions === 'object' && row.custom_permissions !== null) {
     customPerms = row.custom_permissions;
   }
+  const sectionPermissions = customPerms?.sectionPermissions || {};
+  if (customPerms && typeof customPerms === 'object') delete customPerms.sectionPermissions;
 
   let sectionScopes: SectionCode[] | undefined;
   if (typeof row.section_scopes === 'string') {
@@ -487,6 +490,7 @@ function mapDbRowToUser(row: any): User {
     status: row.status,
     lastLogin: row.last_login ? new Date(row.last_login).toISOString().replace('T', ' ').substring(0, 16) : '2026-11-02 08:00',
     customPermissions: customPerms,
+    sectionPermissions,
     sectionScopes: derivedScopes,
     primarySection,
   };

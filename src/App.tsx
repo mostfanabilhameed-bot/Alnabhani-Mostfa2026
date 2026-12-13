@@ -383,10 +383,11 @@ export default function App() {
 
   const handleSaveCustomPermissions = async (
     userId: string,
-    customPermissions: Partial<Record<PermissionKey, boolean>>
+    customPermissions: Partial<Record<PermissionKey, boolean>>,
+    sectionPermissions: Partial<Record<SectionCode, Partial<Record<PermissionKey, boolean>>>>
   ) => {
     try {
-      const res = await api.updateUserPermissions(userId, customPermissions);
+      const res = await api.updateUserPermissions(userId, customPermissions, sectionPermissions);
       setUsers((prev) => prev.map((u) => (u.id === userId ? res.user : u)));
       if (currentUser.id === userId) {
         setCurrentUser(res.user);

@@ -20,6 +20,7 @@ import {
 } from './src/types';
 import {
   hasUserPermission,
+  hasUserSectionPermission,
   canUserAccessTransaction,
   filterPermittedTransactions,
   canModifyDirective,
@@ -416,6 +417,23 @@ function requirePermission(perm: PermissionKey) {
   };
 }
 
+function requireSectionPermission(perm: PermissionKey) {
+  return async (req: Request, res: Response, next: NextFunction) => {
+    const user: User = (req as any).user;
+    const section = req.params.section as SectionCode;
+    if (!user) {
+      res.status(401).json({ error: 'غير مصرح: لم يتم التعرف على المستخدم.' });
+      return;
+    }
+    if (!hasUserSectionPermission(user, section, perm)) {
+      await recordAudit(user, `محاولة تنفيذ عملية [${perm}] داخل قسم ${section}`, req.path, 'denied', 'تم رفض العملية وفق صلاحيات القسم المخصصة للمستخدم.', req, section);
+      res.status(403).json({ error: `ليس لديك صلاحية تنفيذ هذا الإجراء داخل القسم المحدد [${perm}].`, requiredPermission: perm, section });
+      return;
+    }
+    next();
+  };
+}
+
 // Middleware: Strictly enforce section membership (prevents cross-section access via direct API calls)
 function requireSectionAccess(section: SectionCode) {
   return async (req: Request, res: Response, next: NextFunction) => {
@@ -721,7 +739,7 @@ function canViewSectionConfidential(user: User, section: SectionCode): boolean {
   if (user.role === 'admin' || user.role === 'attorney_general') return true;
   if (section === 'FINANCE' && user.role === 'finance_general_manager') return true;
   if (section === 'PROSECUTION_ADMINISTRATION' && user.role === 'prosecution_general_manager') return true;
-  if (user.role === 'dept_head' && canAccessSection(user, section) && hasUserPermission(user, 'canViewConfidential')) {
+  if (user.role === 'dept_head' && canAccessSection(user, section) && hasUserSectionPermission(user, section, 'canViewConfidential')) {
     return true;
   }
   return false;
@@ -768,7 +786,7 @@ app.get('/api/sections/:section/records', requireAuth, async (req: Request, res:
   }
 });
 
-app.post('/api/sections/:section/records', requireAuth, requirePermission('canCreateInbound'), parseOptionalInboundMultipart, async (req: Request, res: Response) => {
+app.post('/api/sections/:section/records', requireAuth, requireSectionPermission('canCreateInbound'), parseOptionalInboundMultipart, async (req: Request, res: Response) => {
   const user: User = (req as any).user;
   let section: Exclude<SectionCode, 'PRIMARY_INBOUND'> = 'FINANCE';
   try {
@@ -908,6 +926,7 @@ app.post('/api/sections/:section/records/:id/sign', requireAuth, requireCsrf, up
     section = parseIndependentSection(req.params.section);
     if (user.role !== 'attorney_general' && user.role !== 'admin') return res.status(403).json({ error: 'توقيع المرفق بالقلم مخصص للنائب العام فقط.' });
     if (!canAccessSection(user, section)) return res.status(403).json({ error: 'لا تملك صلاحية الوصول إلى هذا القسم.' });
+    if (!hasUserSectionPermission(user, section, 'canFinalDispatch')) return res.status(403).json({ error: 'لا تملك صلاحية التوقيع النهائي لمعاملات هذا القسم.' });
     if (!req.file) throw new InboundValidationError('رفع المرفق الموقع بالقلم إلزامي.');
     const action = await sectionInboundRepo.addSignature(section, req.params.id, { buffer: req.file.buffer, originalname: req.file.originalname, mimetype: req.file.mimetype }, user);
     await recordAudit(user, 'توقيع مرفق معاملة قسم بالقلم', req.params.id, 'allowed', `تم حفظ النسخة الموقعة داخل مساحة ${section}`, req, section);
@@ -925,6 +944,7 @@ app.post('/api/sections/:section/records/:id/directive', requireAuth, requireCsr
     section = parseIndependentSection(req.params.section);
     if (user.role !== 'attorney_general' && user.role !== 'admin') return res.status(403).json({ error: 'اعتماد التوجيه مخصص للنائب العام فقط.' });
     if (!canAccessSection(user, section)) return res.status(403).json({ error: 'لا تملك صلاحية الوصول إلى هذا القسم.' });
+    if (!hasUserSectionPermission(user, section, 'canAddDirective')) return res.status(403).json({ error: 'لا تملك صلاحية إضافة توجيه لمعاملات هذا القسم.' });
     const action = await sectionInboundRepo.addDirective(section, req.params.id, { directiveText: req.body?.directiveText, directedAt: req.body?.directedAt, actionRequired: req.body?.actionRequired }, user);
     await recordAudit(user, 'اعتماد توجيه معاملة قسم', req.params.id, 'allowed', `تم قفل التوجيه بعد التوقيع بالقلم داخل ${section}`, req, section);
     res.status(201).json({ section, action });
@@ -945,6 +965,9 @@ app.post('/api/sections/:section/records/:id/approve-signed-pdf', requireAuth, r
     }
     if (!canAccessSection(user, section)) {
       return res.status(403).json({ error: 'لا تملك صلاحية الوصول إلى هذا القسم.' });
+    }
+    if (!hasUserSectionPermission(user, section, 'canApproveTransaction')) {
+      return res.status(403).json({ error: 'لا تملك صلاحية اعتماد مرفقات معاملات هذا القسم.' });
     }
 
     const { strokes, directiveText, directedAt, actionRequired, decisionType } = req.body || {};
@@ -998,7 +1021,7 @@ app.patch('/api/sections/:section/records/:id', requireAuth, async (req: Request
     }
 
     const canSeeConfidential = canViewSectionConfidential(user, section);
-    const hasFullEdit = hasUserPermission(user, 'canEditInbound');
+    const hasFullEdit = hasUserSectionPermission(user, section, 'canEditInbound');
     const existing = await sectionInboundRepo.findById(section, req.params.id, canSeeConfidential);
     if (!existing) {
       return res.status(404).json({ error: 'القيد غير موجود أو غير متاح ضمن نطاقك.' });
@@ -1008,7 +1031,7 @@ app.patch('/api/sections/:section/records/:id', requireAuth, async (req: Request
     // while full metadata modification requires canEditInbound (or explicit denial if unauthorized).
     let updatePayload: any;
     if (hasFullEdit) {
-      if (req.body?.status === 'archived' && !hasUserPermission(user, 'canArchive')) {
+      if (req.body?.status === 'archived' && !hasUserSectionPermission(user, section, 'canArchive')) {
         return res.status(403).json({ error: 'لا تملك صلاحية أرشفة هذا القيد.' });
       }
       updatePayload = {
@@ -1047,7 +1070,7 @@ app.patch('/api/sections/:section/records/:id', requireAuth, async (req: Request
   }
 });
 
-app.delete('/api/sections/:section/records/:id', requireAuth, requirePermission('canArchive'), async (req: Request, res: Response) => {
+app.delete('/api/sections/:section/records/:id', requireAuth, requireSectionPermission('canArchive'), async (req: Request, res: Response) => {
   const user: User = (req as any).user;
   let section: Exclude<SectionCode, 'PRIMARY_INBOUND'> = 'FINANCE';
   try {
@@ -1065,7 +1088,7 @@ app.delete('/api/sections/:section/records/:id', requireAuth, requirePermission(
 });
 
 // ==================== SECTION-ISOLATED REPORTS & CENTRAL ADMIN OVERVIEW ====================
-app.get('/api/reports/:section', requireAuth, requirePermission('canViewReports'), async (req: Request, res: Response) => {
+app.get('/api/reports/:section', requireAuth, requireSectionPermission('canViewReports'), async (req: Request, res: Response) => {
   try {
     const user: User = (req as any).user;
     const section = parseAnySection(req.params.section);
@@ -1969,9 +1992,9 @@ app.put('/api/users/:id/permissions', requireAuth, requirePermission('canManageU
   try {
     const adminUser: User = (req as any).user;
     const targetId = req.params.id;
-    const { customPermissions } = req.body;
+    const { customPermissions, sectionPermissions } = req.body;
 
-    const updatedUser = await userRepo.updateCustomPermissions(targetId, customPermissions);
+    const updatedUser = await userRepo.updateCustomPermissions(targetId, customPermissions, sectionPermissions);
     await recordAudit(
       adminUser,
       'تعديل الصلاحيات الفردية لمستخدم',

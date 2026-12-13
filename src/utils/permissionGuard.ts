@@ -276,6 +276,21 @@ export function hasUserPermission(user: User | null | undefined, permission: Per
 }
 
 /**
+ * Section-scoped permission check. An explicit override for the section wins;
+ * otherwise the existing global user/role permission remains authoritative.
+ */
+export function hasUserSectionPermission(
+  user: User | null | undefined,
+  section: SectionCode,
+  permission: PermissionKey,
+): boolean {
+  if (!user || user.status === 'suspended') return false;
+  const sectionOverride = user.sectionPermissions?.[section]?.[permission];
+  if (sectionOverride !== undefined) return Boolean(sectionOverride);
+  return hasUserPermission(user, permission);
+}
+
+/**
  * Determines whether a user can see a specific transaction
  */
 export function canUserAccessTransaction(user: User | null | undefined, item: InboundTransaction): boolean {

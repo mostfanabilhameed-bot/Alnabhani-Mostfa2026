@@ -42,8 +42,10 @@ export interface User {
   sectionScopes?: SectionCode[];
   /** Authoritative primary operational section stored in DB. */
   primarySection?: SectionCode;
-  // Individual permission overrides (grant true or revoke false)
+  /** Individual permission overrides (grant true or revoke false) */
   customPermissions?: Partial<Record<PermissionKey, boolean>>;
+  /** Section-scoped permission overrides for isolated workspaces. */
+  sectionPermissions?: Partial<Record<SectionCode, Partial<Record<PermissionKey, boolean>>>>;
 }
 
 export type InboundUrgency = 'routine' | 'urgent' | 'top_urgent' | 'immediate';

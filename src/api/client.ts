@@ -477,10 +477,14 @@ export const api = {
     });
   },
 
-  updateUserPermissions: async (userId: string, customPermissions: Partial<Record<PermissionKey, boolean>>) => {
+  updateUserPermissions: async (
+    userId: string,
+    customPermissions: Partial<Record<PermissionKey, boolean>>,
+    sectionPermissions: Partial<Record<SectionCode, Partial<Record<PermissionKey, boolean>>>> = {}
+  ) => {
     return request<{ user: User }>(`/api/users/${userId}/permissions`, {
       method: 'PUT',
-      body: JSON.stringify({ customPermissions }),
+      body: JSON.stringify({ customPermissions, sectionPermissions }),
     });
   },
 
