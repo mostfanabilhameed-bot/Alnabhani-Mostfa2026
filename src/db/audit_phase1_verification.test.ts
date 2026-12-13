@@ -364,7 +364,9 @@ test('Comprehensive Phase 1 Audit Verification Suite', async (t) => {
     assert.equal(hasUserPermission(adminUser, 'canManageSettings'), true);
 
     // 5. Final Dispatch & Archiving
-    const dispatched = await inboundRepo.finalDispatch(tx.id, clerkUser);
+    const dispatched = await inboundRepo.finalDispatch(tx.id, clerkUser, {
+      targetDestination: 'الأرشيف القضائي العام (حفظ نهائي)',
+    });
     assert.equal(dispatched.status, 'dispatched');
     assert.ok(dispatched.timeline.some((t) => t.action.includes('الترحيل النهائي والأرشفة')));
   });

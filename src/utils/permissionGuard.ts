@@ -106,7 +106,7 @@ export const ROLE_CONFIGS: Record<UserRole, RolePermissionConfig> = {
       canAddDirective: true,
       canApproveTransaction: true,
       canRejectTransaction: true,
-      canDischargeDirective: false,
+      canDischargeDirective: true,
       canSaveDraft: true,
       canFinalDispatch: true,
       canViewReports: true,
@@ -123,7 +123,7 @@ export const ROLE_CONFIGS: Record<UserRole, RolePermissionConfig> = {
     defaultPermissions: {
       canCreateInbound: true, canViewAllInbound: true, canViewConfidential: true, canEditInbound: true,
       canRequestModification: false, canReviewModification: true, canAddDirective: false,
-      canApproveTransaction: false, canRejectTransaction: false, canDischargeDirective: false,
+      canApproveTransaction: false, canRejectTransaction: false, canDischargeDirective: true,
       canSaveDraft: true, canFinalDispatch: true, canViewReports: true, canManageUsers: false,
       canManageSettings: false, canViewAuditLogs: false, canArchive: true,
     },
@@ -135,7 +135,7 @@ export const ROLE_CONFIGS: Record<UserRole, RolePermissionConfig> = {
     defaultPermissions: {
       canCreateInbound: true, canViewAllInbound: true, canViewConfidential: true, canEditInbound: true,
       canRequestModification: false, canReviewModification: true, canAddDirective: false,
-      canApproveTransaction: false, canRejectTransaction: false, canDischargeDirective: false,
+      canApproveTransaction: false, canRejectTransaction: false, canDischargeDirective: true,
       canSaveDraft: true, canFinalDispatch: true, canViewReports: true, canManageUsers: false,
       canManageSettings: false, canViewAuditLogs: false, canArchive: true,
     },

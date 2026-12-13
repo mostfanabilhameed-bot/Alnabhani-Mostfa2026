@@ -759,6 +759,9 @@ export const sectionInboundRepo = {
     const current = await this.findById(sec, id, includeConfidential);
     if (!current) throw new InboundValidationError('القيد غير موجود أو غير متاح ضمن نطاق القسم.', 404);
     if (current.status === 'archived') throw new InboundValidationError('القيد مؤرشف ولا يقبل التعديل.');
+    if (data.status && data.status !== 'archived') {
+      throw new InboundValidationError('حالة المعاملة تنتقل تلقائياً وفق الإجراءات ولا يمكن اختيارها يدوياً.');
+    }
 
     await db.query(
       `UPDATE ${table}
@@ -865,9 +868,14 @@ export const sectionInboundRepo = {
   async addSignature(section: SectionCode, recordId: string, file: { buffer: Buffer; originalname: string; mimetype?: string }, user: User): Promise<any> {
     const sec = assertIndependentSection(section);
     const db = await getDb();
+    const table = sectionRecordTable(sec);
     const histTable = sectionHistoryTable(sec);
     const record = await this.findById(sec, recordId, true);
     if (!record) throw new InboundValidationError('المعاملة غير موجودة ضمن القسم المحدد.', 404);
+    const existingActions = await this.listActions(sec, recordId);
+    if (existingActions.some((action) => action.action_type === 'signature')) {
+      throw new InboundValidationError('تم توقيع مرفق هذه المعاملة مسبقاً ولا يمكن إعادة التوقيع.', 409);
+    }
     const pdf = await validateOfficialPdfBuffer(file.buffer, file.originalname, file.mimetype);
     if (!pdf.valid) throw new InboundValidationError(pdf.error || 'ملف التوقيع يجب أن يكون PDF صالحًا.');
 
@@ -897,6 +905,10 @@ export const sectionInboundRepo = {
          VALUES ($1, $2, 'signature', $3, $4, $5, $6, $7, TRUE);`,
         [id, recordId, user.id, user.name, `توقيع المرفق بالقلم: ${file.originalname}`, file.originalname, storedPath]
       );
+      await db.query(
+        `UPDATE ${table} SET workflow_status = 'in_progress', updated_at = NOW(), updated_by_id = $1, updated_by_name = $2 WHERE id = $3 AND workflow_status <> 'archived';`,
+        [user.id, user.name, recordId]
+      );
     } catch (error) {
       try {
         if (!isManagedStoragePath(storedPath) && fs.existsSync(storedPath)) fs.unlinkSync(storedPath);
@@ -909,6 +921,7 @@ export const sectionInboundRepo = {
   async addDirective(section: SectionCode, recordId: string, data: { directiveText: string; directedAt?: string; actionRequired?: string }, user: User): Promise<any> {
     const sec = assertIndependentSection(section);
     const db = await getDb();
+    const table = sectionRecordTable(sec);
     const histTable = sectionHistoryTable(sec);
     const record = await this.findById(sec, recordId, true);
     if (!record) throw new InboundValidationError('المعاملة غير موجودة ضمن القسم المحدد.', 404);
@@ -927,6 +940,10 @@ export const sectionInboundRepo = {
       `INSERT INTO ${histTable} (id, record_id, action_type, actor_id, actor_name, details, directive_text, directed_at, action_required, is_locked)
        VALUES ($1, $2, 'directive', $3, $4, $5, $6, $7, $8, TRUE);`,
       [id, recordId, user.id, user.name, data.directiveText.trim(), data.directiveText.trim(), directedAt, actionRequired]
+    );
+    await db.query(
+      `UPDATE ${table} SET workflow_status = 'completed', updated_at = NOW(), updated_by_id = $1, updated_by_name = $2 WHERE id = $3 AND workflow_status <> 'archived';`,
+      [user.id, user.name, recordId]
     );
     return (await this.listActions(sec, recordId)).at(-1);
   },
@@ -951,6 +968,11 @@ export const sectionInboundRepo = {
     const record = await this.findById(sec, recordId, true);
     if (!record) {
       throw new InboundValidationError('المعاملة غير موجودة ضمن القسم المحدد.', 404);
+    }
+
+    const existingActions = await this.listActions(sec, recordId);
+    if (existingActions.some((action) => action.action_type === 'signature')) {
+      throw new InboundValidationError('تم توقيع مرفق هذه المعاملة مسبقاً ولا يمكن إعادة التوقيع.', 409);
     }
 
     if (!Array.isArray(data.strokes) || data.strokes.length === 0) {
@@ -1856,8 +1878,12 @@ export const inboundRepo = {
     actorUser: User
   ): Promise<InboundTransaction> {
     const db = await getDb();
+    if (!['admin', 'dept_head', 'finance_general_manager', 'prosecution_general_manager'].includes(actorUser.role)) {
+      throw new InboundValidationError('تفريغ التوجيه واعتماده النهائي مخصص لمدير القسم أو المدير العام فقط.', 403);
+    }
     const nowIso = new Date().toISOString().replace('T', ' ').substring(0, 16);
     const draftId = `draft-${transactionId}`;
+    if (!draft.draftText?.trim()) throw new InboundValidationError('نص التفريغ مطلوب قبل اعتماده.');
 
     await db.query(
       `INSERT INTO discharged_drafts (
@@ -1881,7 +1907,15 @@ export const inboundRepo = {
       ]
     );
 
-    // Timeline
+    await db.query(
+      `UPDATE inbound_transactions
+       SET discharge_text = $1, discharge_notes = $2, discharge_finalized = $3,
+           discharged_by = $4, discharged_at = $5, updated_at = NOW()
+       WHERE id = $6;`,
+      [draft.draftText.trim(), draft.notes || '', Boolean(draft.isFinalized), actorUser.name, nowIso, transactionId]
+    );
+
+    // Timeline for the persisted discharge record
     await db.query(
       `INSERT INTO timelines (id, transaction_id, timestamp, action, actor, notes)
        VALUES ($1, $2, $3, $4, $5, $6);`,
@@ -1901,13 +1935,26 @@ export const inboundRepo = {
   /**
    * Final dispatch and archiving of transaction
    */
-  async finalDispatch(transactionId: string, actorUser: User): Promise<InboundTransaction> {
+  async finalDispatch(
+    transactionId: string,
+    actorUser: User,
+    dispatch: { targetDestination: string; dispatchNotes?: string },
+  ): Promise<InboundTransaction> {
     const db = await getDb();
     const nowIso = new Date().toISOString().replace('T', ' ').substring(0, 16);
+    const tx = await this.findById(transactionId, actorUser, true);
+    if (!tx) throw new InboundValidationError('المعاملة غير موجودة.', 404);
+    if (!tx.signedDocument) throw new InboundValidationError('لا يمكن الترحيل قبل توقيع النائب العام على المرفق.');
+    if (!tx.directive?.isLocked) throw new InboundValidationError('لا يمكن الترحيل قبل اعتماد التوجيه النهائي.');
+    if (!tx.dischargedDraft?.isFinalized) throw new InboundValidationError('لا يمكن الترحيل قبل اعتماد التفريغ النهائي من مدير القسم أو المدير العام.');
+    if (!dispatch.targetDestination?.trim()) throw new InboundValidationError('جهة الترحيل النهائية مطلوبة.');
 
     await db.query(
-      'UPDATE inbound_transactions SET status = \'dispatched\', is_locked = true, updated_at = NOW() WHERE id = $1;',
-      [transactionId]
+      `UPDATE inbound_transactions
+       SET status = 'dispatched', is_locked = true, final_dispatch_target = $1,
+           final_dispatch_notes = $2, final_dispatched_by = $3, final_dispatched_at = $4, updated_at = NOW()
+       WHERE id = $5;`,
+      [dispatch.targetDestination.trim(), dispatch.dispatchNotes || '', actorUser.name, nowIso, transactionId]
     );
 
     // Timeline
@@ -1920,7 +1967,7 @@ export const inboundRepo = {
         nowIso,
         'الترحيل النهائي والأرشفة في السجلات القضائية المعتمدة',
         `${actorUser.name} (${actorUser.title})`,
-        'تم إرسال المعاملة إلى الدائرة المختصة وإقفال ملف القيد بنجاح.',
+        `تم إرسال المعاملة إلى ${dispatch.targetDestination.trim()} وإقفال ملف القيد بنجاح.`,
       ]
     );
 
@@ -1985,8 +2032,19 @@ export const inboundRepo = {
         draftedAt: dr.drafted_at,
         isFinalized: dr.is_finalized,
         notes: dr.notes || undefined,
+        approvedBy: dr.is_finalized ? (row.discharged_by || dr.drafted_by) : undefined,
+        approvedAt: dr.is_finalized ? (row.discharged_at || dr.drafted_at) : undefined,
       };
     }
+
+    const finalDispatch = row.final_dispatched_at
+      ? {
+          targetDestination: row.final_dispatch_target || '',
+          dispatchNotes: row.final_dispatch_notes || undefined,
+          dispatchedBy: row.final_dispatched_by || '',
+          dispatchedAt: row.final_dispatched_at,
+        }
+      : undefined;
 
     // Attachments
     const attRes = await db.query<any>('SELECT * FROM attachments WHERE transaction_id = $1 ORDER BY uploaded_at ASC;', [id]);
@@ -2054,6 +2112,7 @@ export const inboundRepo = {
       directive,
       modificationRequest,
       dischargedDraft,
+      finalDispatch,
       signedDocument,
       timeline,
     };

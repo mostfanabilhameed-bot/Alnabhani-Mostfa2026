@@ -796,6 +796,9 @@ app.post('/api/sections/:section/records', requireAuth, requireSectionPermission
       return res.status(403).json({ error: 'لا تملك صلاحية تسجيل قيد في هذا القسم.' });
     }
     const isConfidential = String(req.body?.isConfidential) === 'true';
+    if (isConfidential && section !== 'PROSECUTION_ADMINISTRATION') {
+      return res.status(403).json({ error: 'المعاملات السرية متاحة حصراً لقسم إدارة النيابات.' });
+    }
     if (isConfidential && !canViewSectionConfidential(user, section)) {
       return res.status(403).json({ error: 'تسجيل المعاملات السرية مخصص لمدير النظام أو المدير العام للقسم نفسه.' });
     }
@@ -1386,6 +1389,7 @@ app.post('/api/inbound/:id/dispatch', requireAuth, requireSectionAccess('PRIMARY
   try {
     const user: User = (req as any).user;
     const txId = req.params.id;
+    const { targetDestination, dispatchNotes } = req.body || {};
     if (user.role !== 'dept_head' && user.role !== 'admin') {
       res.status(403).json({ error: 'حظر إجرائي: الترحيل النهائي لهذه الدورة مخصص لمدير القسم.' });
       return;
@@ -1399,7 +1403,11 @@ app.post('/api/inbound/:id/dispatch', requireAuth, requireSectionAccess('PRIMARY
       res.status(400).json({ error: 'يجب على مدير القسم استكمال الإحالة ونوع الإجراء ومنطوق التوجيه واعتماده قبل الترحيل.' });
       return;
     }
-    const updatedTx = await inboundRepo.finalDispatch(txId, user);
+    if (!tx.dischargedDraft?.isFinalized) {
+      res.status(400).json({ error: 'يجب اعتماد تفريغ التوقيع أو التوجيه من مدير القسم أو المدير العام قبل الترحيل النهائي.' });
+      return;
+    }
+    const updatedTx = await inboundRepo.finalDispatch(txId, user, { targetDestination, dispatchNotes });
     await recordAudit(user, 'الترحيل النهائي للمعاملة', updatedTx.inboundNumber, 'allowed', 'تم إقفال القيد والترحيل النهائي', req, 'PRIMARY_INBOUND');
     res.json({ transaction: updatedTx });
   } catch (err: any) {
@@ -1589,8 +1597,8 @@ app.post('/api/inbound/:id/approve-signed-pdf', requireAuth, requireSectionAcces
       return;
     }
 
-    if (user.role === 'attorney_general' && tx.signedDocument) {
-      res.status(400).json({ error: 'تم توقيع المرفق وترحيله إلى مدير القسم مسبقاً.' });
+    if (tx.signedDocument) {
+      res.status(409).json({ error: 'تم توقيع المرفق مسبقاً، ولا يمكن إعادة التوقيع أو استبدال المستند المعتمد.' });
       return;
     }
 

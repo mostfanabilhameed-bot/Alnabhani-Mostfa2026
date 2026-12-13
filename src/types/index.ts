@@ -90,6 +90,15 @@ export interface DischargedDraft {
   draftedAt: string;
   isFinalized: boolean;
   notes?: string;
+  approvedBy?: string;
+  approvedAt?: string;
+}
+
+export interface FinalDispatchInfo {
+  targetDestination: string;
+  dispatchNotes?: string;
+  dispatchedBy: string;
+  dispatchedAt: string;
 }
 
 export interface InboundTimelineEntry {
@@ -147,6 +156,7 @@ export interface InboundTransaction {
   directive?: InboundDirective;
   modificationRequest?: ModificationRequest;
   dischargedDraft?: DischargedDraft;
+  finalDispatch?: FinalDispatchInfo;
   signedDocument?: SignedDocument;
   timeline: InboundTimelineEntry[];
 }
@@ -170,6 +180,8 @@ export interface SectionInboundRecord {
   attachmentUrl?: string;
   attachmentSha256?: string;
   createdAt: string;
+  dischargedDraft?: DischargedDraft;
+  finalDispatch?: FinalDispatchInfo;
 }
 
 export interface SectionSummaryStats {

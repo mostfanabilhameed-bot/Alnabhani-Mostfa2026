@@ -12,9 +12,33 @@
 
 /* Print styling for official prosecution reports */
 @media print {
+  @page {
+    size: A4 portrait;
+    margin: 10mm;
+  }
+  @page landscape {
+    size: A4 landscape;
+    margin: 10mm;
+  }
   body {
     background-color: white !important;
     color: black !important;
+  }
+  body * {
+    visibility: hidden !important;
+  }
+  .report-print-root,
+  .report-print-root * {
+    visibility: visible !important;
+  }
+  .report-print-root {
+    position: absolute !important;
+    inset: 0 !important;
+    width: 100% !important;
+    page: portrait;
+  }
+  .report-print-root.print-landscape {
+    page: landscape;
   }
   .no-print {
     display: none !important;

@@ -345,7 +345,7 @@ export const NewInboundModal: React.FC<NewInboundModalProps> = ({
               <FilePlus className="w-5 h-5 text-[#C5A059]" />
             </div>
             <div>
-          <h3 className="text-base sm:text-lg font-bold text-white">{confidential ? 'تسجيل معاملة مالية سرية' : 'تسجيل قيد جديد'} — {SECTION_DEFINITIONS[section].label}</h3>
+          <h3 className="text-base sm:text-lg font-bold text-white">{confidential ? 'تسجيل معاملة سرية لإدارة النيابات' : 'تسجيل قيد جديد'} — {SECTION_DEFINITIONS[section].label}</h3>
               <p className="text-xs text-amber-100/80 mt-0.5">
                 {confidential ? 'لا تظهر إلا للمخولين وتسجل كل عملية اطلاع في سجل التدقيق' : section === 'PRIMARY_INBOUND' ? 'قيد الوارد الإلكتروني وترحيله للنائب العام' : 'سجل مستقل للقسم مع مرفق محفوظ في مساره المعزول'}
               </p>

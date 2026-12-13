@@ -127,6 +127,7 @@ export const ReportsCenterView: React.FC<ReportsCenterViewProps> = ({
   const [error, setError] = useState<string | null>(null);
   const [template, setTemplate] = useState(DEFAULT_REPORT_TEMPLATE);
   const [labels, setLabels] = useState(DEFAULT_SYSTEM_LABELS);
+  const [printOrientation, setPrintOrientation] = useState<'portrait' | 'landscape'>('portrait');
 
   useEffect(() => {
     api
@@ -421,7 +422,7 @@ export const ReportsCenterView: React.FC<ReportsCenterViewProps> = ({
   };
 
   return (
-    <div className="space-y-6 animate-in fade-in duration-200" dir="rtl">
+    <div className={`report-print-root ${printOrientation === 'landscape' ? 'print-landscape' : 'print-portrait'} space-y-6 animate-in fade-in duration-200`} dir="rtl">
       {/* Top Header Controls */}
       <div className="bg-white rounded-2xl p-5 sm:p-6 border border-stone-200/80 shadow-xs flex flex-col lg:flex-row items-start lg:items-center justify-between gap-4 no-print">
         <div>
@@ -470,6 +471,10 @@ export const ReportsCenterView: React.FC<ReportsCenterViewProps> = ({
             <Printer className="w-4 h-4 text-[#C5A059]" />
             <span>طباعة {labels.officialDocument}</span>
           </button>
+          <div className="flex items-center gap-1 rounded-xl border border-stone-200 bg-stone-50 p-1 text-[11px] font-bold">
+            <button type="button" onClick={() => setPrintOrientation('portrait')} className={`px-2 py-1 rounded-lg ${printOrientation === 'portrait' ? 'bg-[#58141E] text-white' : 'text-stone-600'}`}>A4 طولي</button>
+            <button type="button" onClick={() => setPrintOrientation('landscape')} className={`px-2 py-1 rounded-lg ${printOrientation === 'landscape' ? 'bg-[#58141E] text-white' : 'text-stone-600'}`}>A4 عرضي</button>
+          </div>
         </div>
       </div>
 
