@@ -1,0 +1,41 @@
+@import "tailwindcss" source("./");
+
+@layer base {
+  html {
+    font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Cairo', Roboto, Oxygen, Ubuntu, Cantarell, 'Noto Sans Arabic', Tahoma, sans-serif;
+  }
+}
+
+.font-judicial-traditional {
+  font-family: 'Amiri', 'Traditional Arabic', 'Simplified Arabic', serif;
+}
+
+/* Print styling for official prosecution reports */
+@media print {
+  body {
+    background-color: white !important;
+    color: black !important;
+  }
+  .no-print {
+    display: none !important;
+  }
+  .print-only {
+    display: block !important;
+  }
+}
+
+/* Custom scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: #f1ede7;
+}
+::-webkit-scrollbar-thumb {
+  background: #c5a059;
+  border-radius: 3px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #58141e;
+}

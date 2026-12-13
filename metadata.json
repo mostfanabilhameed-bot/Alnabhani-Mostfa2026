@@ -1,0 +1,6 @@
+{
+  "name": "نظام الوارد الأولي الإلكتروني - النيابة العامة",
+  "description": "النظام الإداري الرسمي لإدارة وتقييد ومتابعة المعاملات الواردة لمكتب معالي النائب العام",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-labelledby="title desc">
+  <title id="title">Electronic Inbound System</title>
+  <desc id="desc">Maroon and gold shield mark</desc>
+  <rect width="256" height="256" rx="48" fill="#58141e"/>
+  <path d="M128 35 194 61v57c0 45-27 79-66 102-39-23-66-57-66-102V61l66-26Z" fill="#c5a059"/>
+  <path d="M128 56 174 74v43c0 31-17 57-46 77-29-20-46-46-46-77V74l46-18Z" fill="#58141e"/>
+  <path d="M101 106h54v14h-54zm0 28h54v14h-54z" fill="#f6f1e7"/>
+</svg>
