@@ -1591,7 +1591,7 @@ export const inboundRepo = {
         data.category || 'عام',
         data.urgency || 'routine',
         data.confidentiality || 'normal',
-        data.status || 'under_review',
+        data.status || 'referred_to_ag',
         data.deliveryMethod || 'بريد رسمي',
         data.receivedBy || actorUser.name,
         data.receiverDept || actorUser.department,
@@ -1600,7 +1600,7 @@ export const inboundRepo = {
       ]
     );
 
-    return (await this.findById(id, actorUser, true))!;
+    return (await this.findById(id, undefined, true))!;
   },
 
   /**
@@ -2498,5 +2498,104 @@ export const signedDocRepo = {
     const res = await db.query<any>('SELECT * FROM signed_judicial_documents WHERE transaction_id = $1;', [transactionId]);
     if (res.rows.length === 0) return null;
     return res.rows[0];
+  },
+};
+
+export const systemResetRepo = {
+  async resetOperationalData(actorUser: User): Promise<{
+    resetAt: string;
+    clearedTables: string[];
+    clearedDirectories: string[];
+  }> {
+    return withInboundWriteLock(async () => {
+      const db = await getDb();
+      const clearedTables = [
+        'signed_judicial_documents',
+        'annotation_drafts',
+        'discharged_drafts',
+        'modification_requests',
+        'judicial_directives',
+        'attachments',
+        'timelines',
+        'inbound_transactions',
+        'sequences',
+        'finance_record_history',
+        'finance_attachments',
+        'finance_inbound_records',
+        'finance_sequences',
+        'prosecution_administration_record_history',
+        'prosecution_administration_attachments',
+        'prosecution_administration_inbound_records',
+        'prosecution_administration_sequences',
+        'section_record_actions',
+        'audit_logs',
+      ];
+
+      let committed = false;
+      await db.exec('BEGIN;');
+      try {
+        for (const table of clearedTables) {
+          await db.query(`DELETE FROM ${table};`);
+        }
+        await db.query("DELETE FROM sessions WHERE user_id LIKE 'u-test-%';");
+        await db.query("DELETE FROM users WHERE id LIKE 'u-test-%';");
+
+        const nowIso = new Date().toISOString().replace('T', ' ').substring(0, 16);
+        await db.query(
+          `INSERT INTO audit_logs (id, timestamp, user_id, user_name, user_role, action, target, status, details, ip_address, section_code)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11);`,
+          [
+            `log-reset-${Date.now()}`,
+            nowIso,
+            actorUser.id,
+            actorUser.name,
+            actorUser.role,
+            'تصفير بيانات النظام وإعادة تعيين العدادات',
+            'جميع الأقسام الثلاثة',
+            'allowed',
+            'تم حذف جميع المعاملات والمرفقات والسجلات التشغيلية وإعادة تعيين الترقيم السنوي للبدء من الرقم 1 مع الإبقاء على الحسابات والإعدادات.',
+            '127.0.0.1',
+            'PRIMARY_INBOUND',
+          ]
+        );
+
+        await db.exec('COMMIT;');
+        committed = true;
+      } catch (err) {
+        if (!committed) {
+          try { await db.exec('ROLLBACK;'); } catch { /* ignore */ }
+        }
+        throw err;
+      }
+
+      idempotencyStore.clear();
+
+      const clearedDirectories: string[] = [];
+      const attachmentsRoot = getAttachmentsRootDir();
+      for (const folder of Object.values(SECTION_ATTACHMENT_FOLDERS)) {
+        const sectionDir = path.join(attachmentsRoot, folder);
+        if (fs.existsSync(sectionDir)) {
+          fs.rmSync(sectionDir, { recursive: true, force: true });
+        }
+        for (const yr of ['2026', '2027']) {
+          fs.mkdirSync(path.join(sectionDir, yr), { recursive: true });
+        }
+        clearedDirectories.push(sectionDir);
+      }
+
+      const uploadsDir = getUploadsDir();
+      if (fs.existsSync(uploadsDir)) {
+        for (const entry of fs.readdirSync(uploadsDir)) {
+          fs.rmSync(path.join(uploadsDir, entry), { recursive: true, force: true });
+        }
+        clearedDirectories.push(uploadsDir);
+      }
+
+      return {
+        resetAt: new Date().toISOString(),
+        clearedTables,
+        clearedDirectories,
+      };
+    });
   },
 };

@@ -13,7 +13,10 @@ import zlib from 'zlib';
 import { User } from '../types';
 import { auditRepo } from './repository';
 
-const BACKUPS_DIR = path.resolve(process.cwd(), 'data', 'backups');
+const getBackupsDir = () =>
+  (process.env.BACKUPS_DIR || '').trim()
+    ? path.resolve(process.env.BACKUPS_DIR!)
+    : path.resolve(process.cwd(), 'data', 'backups');
 
 export interface BackupMetadata {
   id: string;
@@ -36,8 +39,9 @@ export const backupService = {
    * Generates a point-in-time consistent compressed backup of the entire PostgreSQL cluster
    */
   async createBackup(actorUser: User): Promise<BackupMetadata> {
-    if (!fs.existsSync(BACKUPS_DIR)) {
-      fs.mkdirSync(BACKUPS_DIR, { recursive: true });
+    const backupsDir = getBackupsDir();
+    if (!fs.existsSync(backupsDir)) {
+      fs.mkdirSync(backupsDir, { recursive: true });
     }
 
     const db = await getDb();
@@ -69,8 +73,9 @@ export const backupService = {
 
     const sha256 = crypto.createHash('sha256').update(buffer).digest('hex');
     const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
-    const filename = `${backupPrefix}_${timestamp}.json.gz`;
-    const filePath = path.join(BACKUPS_DIR, filename);
+    const ext = getDatabaseKind() === 'mysql' ? 'json.gz' : 'tar.gz';
+    const filename = `${backupPrefix}_${timestamp}.${ext}`;
+    const filePath = path.join(backupsDir, filename);
 
     fs.writeFileSync(filePath, buffer);
 
@@ -107,16 +112,17 @@ export const backupService = {
    * Lists all available backups stored in the private directory
    */
   async listBackups(): Promise<BackupMetadata[]> {
-    if (!fs.existsSync(BACKUPS_DIR)) return [];
+    const backupsDir = getBackupsDir();
+    if (!fs.existsSync(backupsDir)) return [];
 
-    const files = fs.readdirSync(BACKUPS_DIR)
+    const files = fs.readdirSync(backupsDir)
       .filter((f) => f.endsWith('.tar.gz') || f.endsWith('.json.gz'))
       .sort()
       .reverse();
     const results: BackupMetadata[] = [];
 
     for (const file of files) {
-      const fullPath = path.join(BACKUPS_DIR, file);
+      const fullPath = path.join(backupsDir, file);
       const stat = fs.statSync(fullPath);
       const fileBuffer = fs.readFileSync(fullPath);
       const sha256 = crypto.createHash('sha256').update(fileBuffer).digest('hex');
@@ -141,7 +147,7 @@ export const backupService = {
    * Completely avoids interfering with the primary running database.
    */
   async verifyRestoreInIsolation(filename: string): Promise<VerificationResult> {
-    const filePath = path.join(BACKUPS_DIR, filename);
+    const filePath = path.join(getBackupsDir(), filename);
     if (!fs.existsSync(filePath)) {
       throw new Error('ملف النسخة الاحتياطية غير موجود.');
     }
@@ -199,7 +205,7 @@ export const backupService = {
   },
 
   async exportBackup(filename: string, customExportDir?: string): Promise<{ success: boolean; exportPath: string; message: string }> {
-    const sourcePath = path.join(BACKUPS_DIR, filename);
+    const sourcePath = path.join(getBackupsDir(), filename);
     if (!fs.existsSync(sourcePath)) {
       throw new Error('ملف النسخة الاحتياطية غير موجود.');
     }

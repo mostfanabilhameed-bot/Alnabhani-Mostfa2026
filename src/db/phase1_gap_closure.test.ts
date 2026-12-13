@@ -14,13 +14,13 @@ const BASE_URL = 'http://127.0.0.1:3000';
 
 test('المجموعة الشاملة لإغلاق الفجوات الأمنية والتشغيلية — المرحلة الأولى', async (t) => {
   // Helper to login and establish authenticated session
-  async function loginAs(role: string, password = 'Prosecution@2026') {
+  async function loginAs(username: string, password: string) {
     const res = await fetch(`${BASE_URL}/api/auth/login`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ role, password }),
+      body: JSON.stringify({ username, password }),
     });
-    assert.equal(res.status, 200, `تسجيل الدخول بالدور [${role}] يجب أن ينجح.`);
+    assert.equal(res.status, 200, `تسجيل الدخول باسم المستخدم [${username}] يجب أن ينجح.`);
     const data = await res.json();
     return {
       user: data.user,
@@ -30,8 +30,8 @@ test('المجموعة الشاملة لإغلاق الفجوات الأمنية
     };
   }
 
-  const adminSession = await loginAs('admin');
-  const clerkSession = await loginAs('clerk');
+  const adminSession = await loginAs('admin123', 'admin123');
+  const clerkSession = await loginAs('m.roqi', 'mostfa2020');
 
   // ==========================================================================
   // الاختبار 1: رفض الطلبات الحساسة غير المحمية بـ CSRF

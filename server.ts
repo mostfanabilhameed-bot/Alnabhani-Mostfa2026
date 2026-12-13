@@ -38,6 +38,7 @@ import {
   draftRepo,
   signedDocRepo,
   sectionInboundRepo,
+  systemResetRepo,
   InboundValidationError,
   getAttachmentsRootDir,
   resolveAndVerifyLocalFilePath,
@@ -2033,6 +2034,21 @@ app.post('/api/admin/backups', requireAuth, requirePermission('canManageSettings
   }
 });
 
+// 17b. Admin: Reset operational data and sequences across all 3 sections while preserving users & settings
+app.post('/api/admin/system-reset', requireAuth, requirePermission('canManageSettings'), requireCsrf, async (req: Request, res: Response) => {
+  try {
+    if (req.body?.confirm !== 'RESET_OPERATIONAL_DATA') {
+      res.status(400).json({ error: 'رمز تأكيد التصفير مطلوب.' });
+      return;
+    }
+    const user: User = (req as any).user;
+    const result = await systemResetRepo.resetOperationalData(user);
+    res.json({ success: true, ...result });
+  } catch (err: any) {
+    res.status(500).json({ error: publicErrorMessage(err, 'فشل تنفيذ عملية تصفير النظام.') });
+  }
+});
+
 // 18. Admin: List All Backups
 app.get('/api/admin/backups', requireAuth, requirePermission('canManageSettings'), async (req: Request, res: Response) => {
   try {
@@ -2075,7 +2091,10 @@ app.get(
       }
 
       const filename = path.basename(rawFilename);
-      if (!filename.endsWith('.tar.gz') || !/^pg_backup_[a-zA-Z0-9_\-]+\.tar\.gz$/.test(filename)) {
+      const isValidBackupName =
+        /^pg_backup_[a-zA-Z0-9_\-]+\.tar\.gz$/.test(filename) ||
+        /^mysql_backup_[a-zA-Z0-9_\-]+\.json\.gz$/.test(filename);
+      if (!isValidBackupName) {
         res.status(400).json({ error: 'اسم ملف النسخة الاحتياطية غير صالح أو يحمل صيغة غير مسموح بها.' });
         return;
       }

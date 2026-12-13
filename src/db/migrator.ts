@@ -336,9 +336,9 @@ async function seedInitialData(): Promise<void> {
     }
   }
 
-  // Seed initial audit log if empty
+  // Seed initial audit log if empty (demo/test environments only)
   const auditCheck = await db.query<{ count: string }>('SELECT COUNT(*) as count FROM audit_logs;');
-  if (parseInt(auditCheck.rows[0]?.count || '0', 10) === 0) {
+  if (parseInt(auditCheck.rows[0]?.count || '0', 10) === 0 && allowDemoInboundSeed) {
     await db.query(
       `INSERT INTO audit_logs (id, timestamp, user_id, user_name, user_role, action, target, status, details, ip_address)
        VALUES 
