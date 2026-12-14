@@ -22,7 +22,7 @@ import fs from 'fs';
 import path from 'path';
 import { getDb, closeDb } from './connection';
 import { runMigrations } from './migrator';
-import { userRepo, inboundRepo, attachmentRepo, auditRepo } from './repository';
+import { userRepo, inboundRepo, attachmentRepo, auditRepo, signedDocRepo } from './repository';
 import { backupService } from './backupService';
 import { validateFileContent } from '../utils/fileValidation';
 import { hasUserPermission, canUserAccessTransaction } from '../utils/permissionGuard';
@@ -340,9 +340,18 @@ test('Comprehensive Phase 1 Audit Verification Suite', async (t) => {
     }, clerkUser);
     assert.equal(tx.status, 'referred_to_ag');
 
-    // 2. Attorney General issues directive
+    // 2. Attorney General signs PDF & issues directive
     assert.equal(hasUserPermission(agUser, 'canAddDirective'), true);
     assert.equal(hasUserPermission(agUser, 'canManageUsers'), false);
+
+    await signedDocRepo.saveSignedDocument(
+      tx.id,
+      'signed_test.pdf',
+      'Attachments/Incoming_First_Papers/2026/test/signed_test.pdf',
+      'a'.repeat(64),
+      '10 KB',
+      agUser.name
+    );
 
     const directed = await inboundRepo.addDirective(tx.id, {
       directiveText: 'تُحال لنيابة الأموال العامة لاستكمال التحقيق والادعاء',
@@ -354,9 +363,17 @@ test('Comprehensive Phase 1 Audit Verification Suite', async (t) => {
     }, agUser);
     assert.equal(directed.status, 'approved');
 
-    // 3. Dept Head reviews and inspects scope
+    // 3. Dept Head reviews, inspects scope, and finalizes discharge draft
     assert.equal(hasUserPermission(deptHeadUser, 'canReviewModification'), true);
     assert.equal(canUserAccessTransaction(deptHeadUser, directed), true);
+    await inboundRepo.dischargeDirective(
+      tx.id,
+      {
+        draftText: 'تم تفريغ التوجيه القضائي وجارٍ الإحالة إلى نيابة الأموال العامة',
+        isFinalized: true,
+      },
+      deptHeadUser
+    );
 
     // 4. Admin oversees audit and user governance
     assert.equal(hasUserPermission(adminUser, 'canManageUsers'), true);
@@ -364,7 +381,7 @@ test('Comprehensive Phase 1 Audit Verification Suite', async (t) => {
     assert.equal(hasUserPermission(adminUser, 'canManageSettings'), true);
 
     // 5. Final Dispatch & Archiving
-    const dispatched = await inboundRepo.finalDispatch(tx.id, clerkUser, {
+    const dispatched = await inboundRepo.finalDispatch(tx.id, deptHeadUser, {
       targetDestination: 'الأرشيف القضائي العام (حفظ نهائي)',
     });
     assert.equal(dispatched.status, 'dispatched');

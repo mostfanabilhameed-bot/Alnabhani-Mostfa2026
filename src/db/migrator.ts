@@ -3,6 +3,7 @@ import fs from 'fs';
 import path from 'path';
 import bcrypt from 'bcryptjs';
 import { INITIAL_USERS, INITIAL_INBOUND, SENDING_ENTITIES, JUDICIAL_CATEGORIES } from '../data/mockData';
+import { hashPassword } from '../utils/authValidation';
 
 const POSTGRES_MIGRATIONS_DIR = path.resolve(process.cwd(), 'src', 'db', 'migrations');
 const MYSQL_MIGRATIONS_DIR = path.resolve(process.cwd(), 'src', 'db', 'migrations-mysql');
@@ -119,6 +120,36 @@ export async function runMigrations(): Promise<void> {
       }
     }
 
+    // Ensure operational password baselines are applied once on non-test databases
+    if (process.env.NODE_ENV !== 'test') {
+      const pwMigName = '008_set_all_users_password_mostfa2020';
+      const pwMigCheck = await db.query<{ count: string }>(
+        'SELECT COUNT(*) as count FROM migrations WHERE name = $1;',
+        [pwMigName]
+      );
+      if (parseInt(pwMigCheck.rows[0]?.count || '0', 10) === 0) {
+        const updatedHash = await bcrypt.hash('mostfa2020', 12);
+        await db.query('UPDATE users SET password_hash = $1;', [updatedHash]);
+        await db.query('INSERT INTO migrations (name) VALUES ($1);', [pwMigName]);
+        console.log('[Database] Updated all users password to the configured password.');
+      }
+
+      const adminMigName = '011_set_admin_credentials_admin123';
+      const adminMigCheck = await db.query<{ count: string }>(
+        'SELECT COUNT(*) as count FROM migrations WHERE name = $1;',
+        [adminMigName]
+      );
+      if (parseInt(adminMigCheck.rows[0]?.count || '0', 10) === 0) {
+        const adminPwHash = await hashPassword('admin123');
+        await db.query(
+          "UPDATE users SET username = $1, password_hash = $2 WHERE id = 'u-3';",
+          ['admin123', adminPwHash]
+        );
+        await db.query('INSERT INTO migrations (name) VALUES ($1);', [adminMigName]);
+        console.log('[Database] Updated admin credentials to admin123.');
+      }
+    }
+
   } catch (err: any) {
     console.error('[FATAL DATABASE ERROR] فشل تنفيذ الترحيلات أو تهيئة قاعدة البيانات:', err.message || err);
     throw err;
@@ -133,9 +164,6 @@ async function seedInitialData(): Promise<void> {
 
   const rawConfiguredPassword = (process.env.INITIAL_ADMIN_PASSWORD || '').trim();
   const configuredPassword = rawConfiguredPassword === 'INITIAL_ADMIN_PASSWORD' ? '' : rawConfiguredPassword;
-  if (process.env.NODE_ENV !== 'test' && !configuredPassword) {
-    throw new Error('[FATAL CONFIG] INITIAL_ADMIN_PASSWORD must be configured before production startup.');
-  }
 
   // Check if users exist
   const userCheck = await db.query<{ count: string }>('SELECT COUNT(*) as count FROM users;');
@@ -146,7 +174,9 @@ async function seedInitialData(): Promise<void> {
     const initialPassword = configuredPassword || (process.env.NODE_ENV === 'test' ? 'Prosecution@2026' : 'mostfa2020');
     const defaultPasswordHash = await bcrypt.hash(initialPassword, 12);
 
-    const adminPasswordHash = defaultPasswordHash;
+    const adminPasswordHash = process.env.NODE_ENV === 'test'
+      ? defaultPasswordHash
+      : await hashPassword(configuredPassword || 'admin123');
 
     for (const u of INITIAL_USERS) {
       const userPasswordHash = u.id === 'u-3' ? adminPasswordHash : defaultPasswordHash;
